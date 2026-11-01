@@ -1,0 +1,5 @@
+{
+  "source": "runtime-data/doctor/doctor-2026-10-31T01-20-42-308Z/write-probe/stdout.jsonl",
+  "scope": "Unmodified public JSONL from real native Codex; protocol parser fixture only, never a task executor or game output",
+  "sha256": "ab3d360e995feed73e7dda1527c962b53666fcbb9e27463459054a4b0310e7cf"
+}

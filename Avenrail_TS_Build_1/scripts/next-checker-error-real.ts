@@ -1,0 +1,8 @@
+import {promises as fs} from 'node:fs';
+import path from 'node:path';
+import {runNext} from '../src/next.js';
+const root=path.resolve('runtime-data/checker-error-'+Date.now());await fs.mkdir(root,{recursive:true});let changed=false;
+const state=await runNext({prompt:await fs.readFile('tasks/next-acceptance/T06.md','utf8'),dataDir:root,maxSeconds:1200,wrapPlan:plan=>{if(!changed){const c=plan.checks.find((c:any)=>c.method==='command');if(c){c.expectedStdout='UNREQUESTED_LAYOUT_MARKER_FROM_CONTROLLED_TEST';changed=true;}}return plan;}});
+const histories=state.history.filter((h:any)=>h.result?.verificationId);const failed=histories.some((h:any)=>h.result.status==='FAIL'),passed=histories.some((h:any)=>h.result.status==='PASS');
+const firstFailure=histories.find((h:any)=>h.result.status==='FAIL');const laterPass=histories.find((h:any)=>h.result.status==='PASS'&&(!firstFailure||h.revision>firstFailure.revision));const sameCandidate=Boolean(firstFailure&&laterPass&&firstFailure.result.candidateId===laterPass.result.candidateId);
+const result={sameCandidate,root,runId:state.id,status:state.status,deliberateCheckerFault:changed,actualFailure:failed,subsequentPass:passed,delivery:state.delivery,note:'A controlled ungrounded output-layout expectation was injected before sealing; original model plan and modified plan are both retained. This is not a naturally occurring product defect.'};await fs.writeFile(path.join(root,'result.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));process.exitCode=state.status==='SUCCESS'&&changed&&failed&&passed&&sameCandidate?0:3;

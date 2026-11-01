@@ -1,0 +1,38 @@
+# Dependencies and generated builds
+node_modules
+node_modules/
+lib/
+dist/
+coverage/
+*.tsbuildinfo
+# Local runs, model transcripts, releases and generated user projects
+runtime-data/
+evidence/
+releases/
+continuous-delivery-records/
+*-evidence/
+*.zip
+*.tgz
+*.tar.gz
+*.log
+# Local credentials and machine settings
+.env
+.env.*
+!.env.example
+.npmrc
+.netrc
+.aws/
+.ssh/
+.codex/
+.idea/
+.vscode/
+*.pem
+*.key
+auth.json
+credentials.json
+.DS_Store
+# Historical machine-specific evidence indexes (not source)
+ACCEPTANCE_NEXT_RESULTS.json
+ACCEPTANCE_NEXT_COMPARISON.json
+HOLDOUT_REGISTRATION_NEXT.json
+RELEASE_NEXT_EVIDENCE.json

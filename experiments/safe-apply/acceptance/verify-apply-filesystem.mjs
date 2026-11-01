@@ -1,0 +1,21 @@
+#!/usr/bin/env node
+// Supplemental filesystem/parser checks only. NEVER certifies native application or authorization.
+import path from 'node:path';import assert from 'node:assert/strict';import {pathToFileURL} from 'node:url';
+import {fs,options,absoluteDirectory,read} from './support.mjs';import {ownedApplyFixture,snapshot} from './apply-support.mjs';import {fixtureFactory} from './fixtures.mjs';
+const opt=options(process.argv.slice(2),['--lib','--output-parent']),lib=await absoluteDirectory(opt['--lib']),parent=await absoluteDirectory(opt['--output-parent']),env={PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'},owned=await ownedApplyFixture(parent,env),{fixture}=fixtureFactory(owned),f=await fixture();
+const api=await import(pathToFileURL(path.join(lib,'safe-apply-fs.js'))),result={kind:'TEST/COPY',scope:'SUPPLEMENTAL_FILESYSTEM_AND_PARSER_ONLY',nativeApplication:'PENDING_EXTERNAL_NATIVE_RUN',startedAt:Date.now(),cases:[],output:owned.root};
+async function check(label,fn){const c={label,startedAt:Date.now()};try{await fn();c.status='PASS';}catch(e){c.status='FAIL';c.error=String(e);throw e;}finally{c.endedAt=Date.now();result.cases.push(c);}}
+try{
+ const before=await snapshot(f.repo),changes=Object.keys({...f.baseline,...f.expected}).sort().filter(p=>f.baseline[p]!==f.expected[p]).map(p=>({path:p,kind:!Object.hasOwn(f.baseline,p)?'ADD':!Object.hasOwn(f.expected,p)?'DELETE':'MODIFY',before:f.baseline[p]??null,after:f.expected[p]??null})),bytes=Buffer.from(f.patchBytes);
+ await owned.fs.writeFile(path.join(owned.root,'inputs.before.json'),JSON.stringify(before,null,2)+'\n');
+ await check('real independent git diff accepted by strict parser',()=>api.patchPaths(bytes,changes));
+ for(const [label,patch] of [
+ ['file header substitution rejected',f.patchBytes.replace('+++ b/project/a.txt','+++ b/project/.env')],['path escape rejected',f.patchBytes.replaceAll('a.txt','../../escape')],['unknown path rejected',f.patchBytes.replaceAll('a.txt','outside.txt')],['symlink mode rejected',f.patchBytes.replace('new file mode 100644','new file mode 120000')],['extra patch block rejected',f.patchBytes+f.patchBytes],['binary patch rejected',f.patchBytes.replace('index ','GIT binary patch\nindex ')],['quoted header rejected',f.patchBytes.replace('diff --git ','diff --git "')]
+ ])await check(label,()=>assert.throws(()=>api.patchPaths(Buffer.from(patch),changes)));
+ await check('absolute and escaping paths refused',async()=>{await assert.rejects(api.safe(path.join(f.w,'x','..','original')+'/../original/..'),/ABSOLUTE_NORMALIZED/);assert.throws(()=>api.rel('../escape'));assert.throws(()=>api.rel('/absolute'));});
+ await check('credential observations omit content hashes',async()=>{await owned.fs.writeFile(path.join(f.repo,'.env'),'TEST/COPY DUMMY CREDENTIAL\n');const t=await api.tree(f.repo);assert.equal(t['.env'].opaque,true);assert.equal(Object.hasOwn(t['.env'],'sha256'),false);assert.ok(t['.'].ino);await owned.fs.rm(path.join(f.repo,'.env'));});
+ await check('symlink and hardlink refused before reading',async()=>{await owned.fs.symlink(path.join(f.repo,'keep.txt'),path.join(f.repo,'link'));await assert.rejects(api.tree(f.repo),/SYMLINK/);await owned.fs.rm(path.join(f.repo,'link'));await owned.guard(path.join(f.repo,'hard'));await fs.link(path.join(f.repo,'keep.txt'),path.join(f.repo,'hard'));await assert.rejects(api.tree(f.repo),/HARDLINK/);await owned.fs.rm(path.join(f.repo,'hard'));});
+ await check('durable backups preserve original bytes',async()=>{const bytes=Buffer.from([0,255,128,1,10]),p=path.join(f.w,'binary-backup');await api.durable(p,bytes);assert.deepEqual(await fs.readFile(p),bytes);await assert.rejects(api.durable(p,'overwrite'),{code:'EEXIST'});});
+ await check('all original fixture files preserved',async()=>assert.deepEqual(await snapshot(f.repo),before));await owned.fs.writeFile(path.join(owned.root,'inputs.after.json'),JSON.stringify(await snapshot(f.repo),null,2)+'\n');result.status='PASS_SUPPLEMENTAL_ONLY';
+}catch(e){result.status='FAIL';result.error=e.stack??String(e);process.exitCode=1;}
+finally{result.endedAt=Date.now();result.elapsedMs=result.endedAt-result.startedAt;await owned.fs.writeFile(path.join(owned.root,'summary.json'),JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));}
