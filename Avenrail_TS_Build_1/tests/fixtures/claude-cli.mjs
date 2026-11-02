@@ -29,4 +29,3 @@ const checked=await rpc(3,'tools/call',{name:'run',arguments:{argv:[process.exec
 if(checked.result.isError){emit({type:'result',subtype:'error_during_execution',is_error:true,session_id:session,errors:['fixture command failed']});process.exit(1);}
 const structured=args.includes('--json-schema')?{ok:true}:undefined;
 emit({type:'result',subtype:'success',is_error:false,session_id:prompt.includes('FIXTURE_SESSION_MISMATCH')?'other-session':session,result:'fixture completed',structured_output:structured,usage:{input_tokens:7,output_tokens:3},total_cost_usd:0});
-

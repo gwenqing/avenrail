@@ -106,4 +106,3 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
   try{await fs.writeFile(path.join(input.dir,'summary.json'),JSON.stringify(facts,null,2));}catch(e){facts.persistenceError=String(e);if(facts.status==='GENERATED')facts.status='ERROR';}
   return facts;
 }
-
