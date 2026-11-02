@@ -1,0 +1,156 @@
+import {createHash} from 'node:crypto';
+
+export type EvidenceKind = 'behavior' | 'artifact' | 'semantic';
+export type Requirement = {id:string; text:string; sourceQuote:string; evidenceKind:EvidenceKind};
+export type AcceptanceContract = {version:number; requestDigest:string; digest:string; requirements:Requirement[]};
+const kinds = ['behavior', 'artifact', 'semantic'];
+const digest = (value:unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const record = (value:any):value is Record<string,any> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const text = (value:any):value is string => typeof value === 'string' && value.trim().length > 0;
+const ids = (value:any):value is string[] => Array.isArray(value) && value.length > 0 && value.every(text) && new Set(value).size === value.length;
+export const requirementSchema = {
+ type:'object', additionalProperties:false, required:['id','text','sourceQuote','evidenceKind'],
+ properties:{id:{type:'string'},text:{type:'string'},sourceQuote:{type:'string'},evidenceKind:{enum:kinds}}
+};
+
+function requirements(value:unknown, original:string):Requirement[] {
+ if (!Array.isArray(value) || !value.length) throw Error('Acceptance requirements must be a nonempty array');
+ const seen = new Set<string>();
+ return value.map(r => {
+  if (record(r) && r.id === 'original') throw Error('Reserved synthetic requirement ID original: omit this placeholder and register specific requirements with new IDs');
+  if (!record(r) || !text(r.id) || r.id === 'original' || seen.has(r.id) ||
+      !text(r.text) || !text(r.sourceQuote) || !original.includes(r.sourceQuote) || !kinds.includes(r.evidenceKind)) {
+   throw Error('Invalid, duplicate or unsourced acceptance requirement');
+  }
+  seen.add(r.id);
+  return {id:r.id, text:r.text, sourceQuote:r.sourceQuote, evidenceKind:r.evidenceKind};
+ });
+}
+
+export function validateContract(value:unknown, original:string):asserts value is AcceptanceContract {
+ if (!record(value) || !Number.isSafeInteger(value.version) || value.version < 1 || value.requestDigest !== digest(original)) {
+  throw Error('Missing or stale acceptance contract; register requirements and verify again');
+ }
+ const normalized = requirements(value.requirements, original);
+ if (value.digest !== digest({version:value.version, requestDigest:value.requestDigest, requirements:normalized})) {
+  throw Error('Acceptance contract digest mismatch');
+ }
+}
+
+/** Append-only within a run: omitted IDs remain required; redefining one never erases its failed checks. */
+export function mergeContract(previous:AcceptanceContract|undefined, updates:unknown, original:string):AcceptanceContract {
+ const proposed = requirements(updates, original);
+ if (previous) validateContract(previous, original);
+ const merged = new Map((previous?.requirements ?? []).map(r => [r.id, r]));
+ for (const r of proposed) {
+  const existing = merged.get(r.id);
+  if (existing && JSON.stringify(existing) !== JSON.stringify(r)) {
+   throw Error('Cannot rewrite or downgrade registered requirement: '+r.id+'; preserve it and add only genuinely missing original scope');
+  }
+  merged.set(r.id, r);
+ }
+ if (previous && merged.size === previous.requirements.length) return previous;
+ const body = {version:(previous?.version ?? 0)+1, requestDigest:digest(original), requirements:[...merged.values()]};
+ return {...body, digest:digest(body)};
+}
+
+export function acceptancePlanSchema(base:any) {
+ const schema = structuredClone(base);
+ schema.required.push('contractDigest');
+ schema.properties.contractDigest = {type:'string'};
+ const check = schema.properties.checks.items;
+ check.required.push('requirementIds','evidenceKind','assertion');
+ Object.assign(check.properties, {
+  requirementIds:{type:'array',items:{type:'string'}}, evidenceKind:{enum:kinds},
+  assertion:{type:'object',additionalProperties:false,required:['subject','exercise','expected'],properties:{subject:{type:'string'},exercise:{type:'string'},expected:{type:'string'}}}
+ });
+ return schema;
+}
+
+/** These labels constrain admissible evidence, not the truth of arbitrary generated test code. */
+export function validatePlan(plan:any, contract:AcceptanceContract, original:string):string {
+ validateContract(contract, original);
+ if (!record(plan) || plan.contractDigest !== contract.digest || !Array.isArray(plan.checks) || !plan.checks.length || plan.checks.length > 12) {
+  throw Error('Verification plan is missing or bound to another acceptance contract');
+ }
+ const known = new Map(contract.requirements.map(r => [r.id,r]));
+ const covered = new Set<string>(), checks = new Set<string>();
+ for (const c of plan.checks) {
+  if (!record(c) || !text(c.id) || checks.has(c.id) || !ids(c.requirementIds) || !kinds.includes(c.evidenceKind) ||
+      typeof c.required !== 'boolean' || !['command','http','browser','semantic'].includes(c.method) ||
+      !ids(c.sourceRefs) || !text(c.sourceQuote) || !original.includes(c.sourceQuote) ||
+      !Number.isFinite(c.timeoutMs) || c.timeoutMs <= 0 || !record(c.assertion) ||
+      !text(c.assertion.subject) || !text(c.assertion.exercise) || !text(c.assertion.expected)) {
+   throw Error('Invalid verification evidence specification: '+String(c?.id));
+  }
+  checks.add(c.id);
+  if ((c.evidenceKind === 'semantic') !== (c.method === 'semantic')) throw Error('Evidence kind/method mismatch: '+c.id);
+  if (c.evidenceKind === 'artifact' && c.method !== 'command') throw Error('Artifact evidence requires an actual command: '+c.id);
+  if (c.method === 'command' && (!Array.isArray(c.argv) || !c.argv.length || c.argv.some((a:any)=>typeof a !== 'string') ||
+      !Number.isInteger(c.expectedExit) || typeof c.expectedStdout !== 'string')) throw Error('Invalid command assertion: '+c.id);
+  if ((c.method === 'http' || c.method === 'browser') && (!record(c.service) || !Array.isArray(c.steps) || !c.steps.length)) {
+   throw Error('Web evidence needs actual service interactions: '+c.id);
+  }
+  for (const id of c.requirementIds) {
+   const r = known.get(id);
+   if (!r || r.evidenceKind !== c.evidenceKind) throw Error('Evidence does not satisfy registered requirement: '+id);
+   if (c.required) covered.add(id);
+  }
+ }
+ for (const r of contract.requirements) if (!covered.has(r.id)) throw Error('Required acceptance evidence missing: '+r.id);
+ return digest({contractDigest:plan.contractDigest,coverage:plan.coverage,checks:plan.checks});
+}
+
+/** Bind after execution; stdout and model prose cannot populate these runtime-owned fields. */
+export function bindObservation(observation:any, check:any, contract:AcceptanceContract, planDigest:string, candidateId:string, verificationId:string) {
+ return {...observation, check:check.id, required:check.required, method:check.method,
+  requirementIds:[...check.requirementIds], evidenceKind:check.evidenceKind, assertion:structuredClone(check.assertion),
+  contractDigest:contract.digest, planDigest, candidateId, verificationId};
+}
+
+export function contractCoverage(input:{contract:AcceptanceContract;plan:any;original:string;review:any;report:any}):string[] {
+ const {contract,plan,original,review,report} = input;
+ const rejects:string[] = [];
+ let planDigest:string;
+ try { planDigest = validatePlan(plan, contract, original); }
+ catch (error) { return [String(error)]; }
+ if (!record(report) || !text(report.candidateId) || !text(report.verificationId) || report.contractDigest !== contract.digest || report.planDigest !== planDigest) {
+  return ['Verification report is not bound to the current acceptance contract and plan'];
+ }
+ if (!record(review) || !Array.isArray(review.requirements) || !Array.isArray(report.observations)) return ['Malformed acceptance coverage'];
+ const observations = new Map<string,any>();
+ // Platform observations have a separate namespace and cannot certify product behavior.
+ for (const o of report.observations) {
+  if (!record(o)) { rejects.push('Malformed observation'); continue; }
+  if (o.method === 'platform') continue;
+  if (observations.has(o.check)) rejects.push('Duplicate observation: '+String(o.check));
+  observations.set(o.check, o);
+ }
+ const checks = new Map<string,any>(plan.checks.map((c:any) => [c.id,c]));
+ for (const c of plan.checks) {
+  const o = observations.get(c.id);
+  if (!o || o.candidateId !== report.candidateId || o.verificationId !== report.verificationId ||
+      o.contractDigest !== contract.digest || o.planDigest !== planDigest || o.method !== c.method ||
+      o.evidenceKind !== c.evidenceKind || o.required !== c.required || JSON.stringify(o.requirementIds) !== JSON.stringify(c.requirementIds) ||
+      JSON.stringify(o.assertion) !== JSON.stringify(c.assertion)) rejects.push('Unbound or changed observation: '+c.id);
+  if (c.required && o?.status !== 'PASS') rejects.push('Required check did not pass: '+c.id);
+ }
+ const known = new Map(contract.requirements.map(r=>[r.id,r]));
+ const rows = new Map<string,any>();
+ for (const row of review.requirements) {
+  if (!record(row) || !known.has(row.requirementId) || rows.has(row.requirementId)) { rejects.push('Unknown or duplicate coverage requirement'); continue; }
+  rows.set(row.requirementId,row);
+ }
+ for (const r of contract.requirements) {
+  const row = rows.get(r.id);
+  if (!row) { rejects.push('Missing registered requirement: '+r.id); continue; }
+  if (row.sourceQuote !== r.sourceQuote || row.method !== (r.evidenceKind === 'semantic' ? 'semantic' : 'machine') || row.verdict !== 'PASS') {
+   rejects.push('Requirement identity, evidence floor or verdict changed: '+r.id);
+  }
+  if (!ids(row.checkIds) || row.checkIds.some((id:string)=>{
+   const c = checks.get(id), o = observations.get(id);
+   return !c || c.required !== true || !c.requirementIds.includes(r.id) || c.evidenceKind !== r.evidenceKind || o?.status !== 'PASS';
+  })) rejects.push('Missing actual requirement-bound passing checks: '+r.id);
+ }
+ return rejects;
+}
