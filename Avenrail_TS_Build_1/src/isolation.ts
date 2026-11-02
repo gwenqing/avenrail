@@ -1,5 +1,6 @@
 import {scopedFilesystem} from './permissions.js';
 import {codexPath} from './executors/codex.js';
+import path from 'node:path';
 export type IsolationInput = {
   cwd:string;work:string;argv:string[];network?:'none'|'loopback';
   readRoots?:string[];writeRoots?:string[];denyRoots?:string[];
@@ -12,8 +13,14 @@ export interface CommandIsolation {
 export const codexIsolation:CommandIsolation = {
   id:'codex-native-v1',
   launch(input) {
+    // An implicit cwd read entry must not override an authorized ancestor write
+    // root. Explicit caller read roots and deny roots still take precedence.
+    const writableCwd=input.writeRoots?.some(root=>{
+      const relative=path.relative(path.resolve(root),path.resolve(input.cwd));
+      return relative==='' || relative!=='..' && !relative.startsWith('..'+path.sep) && !path.isAbsolute(relative);
+    });
     const filesystem=scopedFilesystem({
-      readRoots:input.writeRoots ? [input.cwd,input.work,...input.readRoots??[]] : input.readRoots??[],
+      readRoots:input.writeRoots ? [...(writableCwd?[]:[input.cwd]),input.work,...input.readRoots??[]] : input.readRoots??[],
       writeRoots:input.writeRoots??[input.cwd,input.work],denyRoots:input.denyRoots,
       executables:[process.execPath,codexPath],
     });
