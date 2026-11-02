@@ -13,15 +13,18 @@ const args=process.argv.slice(2),option=(name:string,fallback:string)=>{
 };
 if(!args.includes('--run-native'))throw Error('This script calls real models. Add --run-native after reading the source.');
 const selected=option('executor','both'),engines:BackendId[]=selected==='both'?['codex','claude']:[backendId(selected)];
+const selectedCase=option('case','both');
+if(!['new','repair','both'].includes(selectedCase))throw Error('Invalid case');
+const cases:('new'|'repair')[]=selectedCase==='both'?['new','repair']:[selectedCase as 'new'|'repair'];
 const seconds=Number(option('max-seconds','1200'));if(!Number.isFinite(seconds)||seconds<=0)throw Error('Invalid max-seconds');
 const roleSeconds={controller:Number(option('controller-seconds','90')),executor:Number(option('executor-seconds','600')),verifier:Number(option('verifier-seconds','180'))};
 if(Object.values(roleSeconds).some(value=>!Number.isFinite(value)||value<=0))throw Error('Invalid role time limit');
 const output=path.resolve(option('output',path.join(productRoot,'runtime-data','native-smoke-'+new Date().toISOString().replace(/[:.]/g,'-'))));
 await fs.mkdir(path.dirname(output),{recursive:true});
 await fs.mkdir(output,{recursive:false});
-const report:any={startedAt:Date.now(),kind:'EXPLICIT_NATIVE_SMOKE',scope:'New library and existing-repository repair; independent commands use native isolation. Not a broad success-rate benchmark.',parameters:{maxSeconds:seconds,roleSeconds},runs:[],cost:'UNKNOWN'};
+const report:any={startedAt:Date.now(),kind:'EXPLICIT_NATIVE_SMOKE',scope:'Selected new-library/existing-repository cases; independent commands use native isolation. Not a broad success-rate benchmark.',parameters:{maxSeconds:seconds,roleSeconds,cases},runs:[],cost:'UNKNOWN'};
 for(const executor of engines){
- for(const kind of ['new','repair'] as const){
+ for(const kind of cases){
   const taskRoot=path.join(output,executor+'-'+kind);await fs.mkdir(taskRoot);
   let repo:string|undefined;
   if(kind==='repair'){

@@ -61,7 +61,7 @@ export function buildDecisionContext(state:any, facts:any, factsRef:string, now=
     // Legacy requirements remain visible for P0 migration; the contract is authoritative once registered.
     taskView:state.acceptanceContract ? {
       preserve:state.taskView?.preserve,unknowns:state.taskView?.unknowns,nextWork:state.taskView?.nextWork,
-    } : state.taskView,
+    } : {...state.taskView,requirements:list(state.taskView?.requirements).filter(r=>r?.id!=='original')},
     candidateId:state.candidateId,verificationId:state.verificationId,
     verification:v ? {candidateId:v.candidateId,verificationId:v.verificationId,status:v.status,
       contractDigest:v.contractDigest,planDigest:v.planDigest,planRef:v.planRef,

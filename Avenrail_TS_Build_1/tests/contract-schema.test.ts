@@ -10,14 +10,16 @@ const contract=mergeContract(undefined,[
  {id:'design',text:'Review design',sourceQuote:'Design',evidenceKind:'semantic'},
 ],'Run. Document. Design.');
 
-test('decision quotes select exact original anchors and preserve legacy quotes and full scope',()=>{
+test('decision quote examples retain support for every exact original substring',()=>{
  const original='Actually verify positive, negative, empty and unchanged-input cases.';
  const base={properties:{taskView:{anyOf:[{type:'null'},{type:'object',properties:{requirements:{items:{properties:{sourceQuote:{type:'string'}}}}}}]}}};
  const before=structuredClone(base),bound=bindDecisionSchema(base,original,['positive, negative','Invented quote']);
  const quote=bound.properties.taskView.anyOf[1].properties.requirements.items.properties.sourceQuote;
- assert.ok(quote.enum.includes(original));assert.ok(quote.enum.includes('negative'));
- assert.ok(quote.enum.includes('positive, negative'));assert.ok(!quote.enum.includes('verify negative'));
- assert.ok(!quote.enum.includes('Invented quote'));assert.ok(quote.enum.every((value:string)=>original.includes(value)));
+ assert.equal(quote.enum,undefined);assert.ok(quote.description.includes(JSON.stringify(original)));
+ assert.ok(quote.description.includes(JSON.stringify('negative')));
+ assert.ok(quote.description.includes(JSON.stringify('positive, negative')));
+ assert.ok(!quote.description.includes('Invented quote'));
+ assert.doesNotThrow(()=>mergeContract(undefined,[{id:'R1',text:'Verify cases',sourceQuote:'verify positive, negative',evidenceKind:'behavior'}],original));
  assert.deepEqual(base,before);
 });
 // Evaluate the generated enum/anyOf binding constraints independently of runtime gates.

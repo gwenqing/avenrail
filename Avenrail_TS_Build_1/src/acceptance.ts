@@ -99,7 +99,7 @@ export function bindCoverageSchema(base:any, contract:AcceptanceContract) {
  return schema;
 }
 
-/** Quotes remain exact original text; the full request preserves scope beyond short anchors. */
+/** Offer quote examples without excluding other valid contiguous original substrings. */
 export function bindDecisionSchema(base:any, original:string, previousQuotes:string[]=[]) {
  const schema=structuredClone(base);
  const quotes=[...new Set([original,...previousQuotes,
@@ -109,7 +109,7 @@ export function bindDecisionSchema(base:any, original:string, previousQuotes:str
  const retained=new Set([original,...previousQuotes.filter(quote=>original.includes(quote))]);
  const anchors=[...new Set([...retained,...quotes.filter(quote=>!retained.has(quote)).slice(0,128)])];
  const taskView=schema.properties.taskView.anyOf.find((branch:any)=>branch.type==='object');
- taskView.properties.requirements.items.properties.sourceQuote={type:'string',enum:anchors};
+ taskView.properties.requirements.items.properties.sourceQuote={type:'string',description:'Copy any contiguous exact substring of originalRequest verbatim, without paraphrasing or repeating omitted words from a list. The entire originalRequest is always a valid fallback. Preserve already registered quotes. These are examples, not a restriction: '+JSON.stringify(anchors)};
  return schema;
 }
 
