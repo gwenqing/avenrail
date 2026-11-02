@@ -74,3 +74,5 @@ macOS / Node v24.22.0；使用仓库锁定依赖（npm ci --offline 成功，依
 修复 context-facts 目录未创建导致首轮 Controller 之前 ENOENT 的问题，继承 P0 契约目录和占位需求迁移修复。
 
 上述完整回归仍包含显式模型与隔离替身，不代替真实模型端到端验证。真实运行记录保存在本机独立审查目录，未提交业务源码、模型日志或认证信息。
+
+真实 Codex / macOS 原生隔离新建函数库任务 SUCCESS：8 次真实角色调用。首次计划因 artifact/method 错配被拒绝，Controller 保留失败并重新生成计划，实际检查及最终覆盖审查通过。对交付源码另以原生隔离独立执行正数、负数、空数组、输入不变及 frozen-array 断言，INDEPENDENT_PASS，停止已确认。该单任务不构成通用成功率或性能结论。
