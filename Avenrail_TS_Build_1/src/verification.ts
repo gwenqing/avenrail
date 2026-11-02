@@ -1,0 +1,113 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { planSchema as basePlanSchema, webCheck } from './verification-tools.js';
+import { acceptancePlanSchema, validatePlan, bindObservation, type AcceptanceContract } from './acceptance.js';
+import { repairSemanticReferences } from './coverage.js';
+import { digest as hash, fileManifest as manifest, observeInput, sameFiles } from './project.js';
+import { atomic } from './run.js';
+import type { Metrics } from './runtime-metrics.js';
+const planSchema = acceptancePlanSchema(basePlanSchema);
+type Snapshot = {
+    candidateId: string;
+    acceptanceContract: AcceptanceContract;
+    revision: number;
+    deadline: number;
+    repo?: string;
+    inputManifest: any;
+    trustedVerificationEvidence: any[];
+};
+type Model = (role: string, prompt: string, sandbox: 'read-only' | 'workspace-write', schema?: object, threadId?: string) => Promise<string>;
+/** Executes a sealed plan and returns a report. Publication belongs to the main loop. */
+export async function executeVerification(input: {
+    state: Snapshot;
+    root: string;
+    work: string;
+    project: string;
+    productRoot: string;
+    prompt: string;
+    d: {
+        request: string;
+    };
+    before: Record<string, string>;
+    prepared: {
+        platformObservations: any[];
+    };
+    model: Model;
+    command: (argv: string[], cwd: string, timeoutMs: number) => Promise<any>;
+    verificationContext: () => unknown;
+    lastModelWork: () => string;
+    knownRawRefs: () => string[];
+    signal: AbortSignal;
+    onStop: (confirmed: boolean) => void;
+    isStopped: () => boolean;
+    wrapPlan?: (plan: any) => any;
+    metrics: Metrics;
+}) {
+    const { state, root, work, project, productRoot, prompt, d, before, prepared, model, command, verificationContext, lastModelWork, knownRawRefs, signal, onStop, isStopped, wrapPlan, metrics } = input;
+    let originalObservation: any;
+    return metrics.measure('phase', 'verification', async () => {
+        let plan = JSON.parse(await model('verifier', `Construct a plan artifact as instructed by PLAN TRANSPORT below. Read source files but do not execute checks or write a report; only write the plan in your authorized scratch. The platform seals and executes the plan. Independent runtime context:\n${JSON.stringify(verificationContext())}\nIndependently derive acceptance checks from ORIGINAL request:\n${prompt}\nCandidate ${state.candidateId}. The runtime has already collected these independent platform observations: ${JSON.stringify(state.trustedVerificationEvidence)}. It rechecks them at finalize. Cite these as observation:original-input-integrity and observation:patch-application. These are actual read-only source/HEAD/status comparisons and real patch application, not model assertions. Do not try writing the original repository to test isolation. Inspect project read-only. Request: ${d.request}. Return a CONCISE plan mapping ALL registered acceptanceContract requirements to required checks. Copy contractDigest exactly. Each check needs requirementIds, matching evidenceKind and assertion={subject,exercise,expected} describing the actual product entry point, action/input and observable expected result. behavior must exercise the product and assert behavior; file existence/build success is artifact evidence and cannot cover a behavior requirement. The runtime seals these mappings before execution. Labels are not proof: choose commands/interactions that really perform the assertion. Semantic checks still need mapped IDs and actual scoped reviews. required=true only for original necessary requirements, with sourceQuote an exact substring of the original request; optional optimizations must be required=false. Do not make suggested improvements into mandatory criteria. Prefer 1-4 grouped assertion commands, not redundant checks. Do not generate a second product. Checks must not modify existing source files; use OS temp directories for fixtures. IMPORTANT CWD CONTRACT: your read-only inspection cwd contains project/, but every returned command/service argv runs INSIDE the project root, directly containing the listed files. Do not prefix project/ or chdir into project/. Use relative filenames from the file list. method command: argv runs in an isolated candidate copy; use node -e assertions to exercise behavior including negative cases. expectedStdout is a required substring (empty allowed); use nonzero exit for failed assertions. Do not trust implementation self-reports. Do not start unmanaged background processes or access credentials. HTTP/browser checks use service={argv,readyPath,readyStatus,timeoutMs}; argv may use {PORT}, PORT/HOST/DATA_DIR are provided; services are managed and closed. For static files service argv can be [${JSON.stringify(process.execPath)},${JSON.stringify(path.join(productRoot, 'lib/static-server.js'))},"."] (select actual build directory). HTTP steps action GET/POST/PUT/PATCH/DELETE, selector=relative path, value=JSON request body or empty, expected=JSON {status,json:optional subset,includes:optional string,capture:optional name}; later fields may use {{captureName.id}}; action restart tests persistence. Browser steps action goto/reload/click/fill/select/press/check/uncheck/assertText/assertValue/assertVisible/assertCount/assertURL; selector is a Playwright locator, value supplies action input, expected supplies assertion value; all fields present (unused empty). Use actual page selectors, never require platform DOM hooks. service null and steps [] for commands. semantic checks use argv [], service null, steps [], requirement states explicit review scope. coverage must explain limitations. Use explicitly scoped semantic checks for semantic requirements; command success cannot prove semantic quality.`, 'read-only', planSchema));
+        if (wrapPlan) {
+            const originalPlan = structuredClone(plan);
+            plan = wrapPlan(plan);
+            await fs.appendFile(path.join(root, 'development-plan-injections.jsonl'), JSON.stringify({ revision: state.revision, originalPlan, injectedPlan: plan, label: 'Development fault injection, not a model decision' }) + '\n');
+        }
+        const planDigest = validatePlan(plan, state.acceptanceContract, prompt);
+        const verificationId = String(state.revision) + '-' + Date.now(), dir = path.join(root, 'verifications', verificationId);
+        await fs.mkdir(dir, { recursive: true });
+        await atomic(path.join(dir, 'plan.json'), { ...plan, candidateId: state.candidateId, planDigest });
+        const observations: any[] = [];
+        if (!Array.isArray(plan.checks) || !plan.checks.length || plan.checks.length > 12 || new Set(plan.checks.map((c: any) => c.id)).size !== plan.checks.length)
+            throw Error('Invalid verification check list');
+        const checkWork = path.join(work, 'verification-' + verificationId);
+        await fs.mkdir(checkWork);
+        await metrics.measure('snapshot', 'verification-input', async () => fs.cp(project, path.join(checkWork, 'project'), { recursive: true }));
+        const checkProject = path.join(checkWork, 'project');
+        for (const c of plan.checks) {
+            if (c.required !== false && (!c.sourceQuote || !prompt.includes(c.sourceQuote)))
+                throw Error('Required check lacks exact original source quote');
+            if (!c.id || !Array.isArray(c.sourceRefs) || !c.sourceRefs.length || !Number.isFinite(c.timeoutMs) || c.timeoutMs <= 0)
+                throw Error('Invalid check specification');
+            if (c.method === 'command') {
+                const o = await command(c.argv, checkProject, Math.min(120000, c.timeoutMs));
+                observations.push({ check: c.id, required: c.required !== false, sourceQuote: c.sourceQuote, method: c.method, expected: { exit: c.expectedExit, stdoutIncludes: c.expectedStdout }, ...o, status: !o.timedOut && o.exit.code === c.expectedExit && o.stdout.includes(c.expectedStdout) ? 'PASS' : o.timedOut || [71, 126, 127].includes(o.exit.code ?? -1) ? 'ERROR' : 'FAIL' });
+            }
+            else if (c.method === 'http' || c.method === 'browser') {
+                const checkDeadline = Math.min(state.deadline, Date.now() + Math.min(c.timeoutMs, 180000));
+                const checkData = path.join(checkWork, 'data-' + hash(c.id).slice(0, 16));
+                await fs.mkdir(checkData, { recursive: true });
+                const o = await metrics.measure('check', c.method, async (span) => { const checked = await webCheck({ work: checkData, deadline: () => checkDeadline, signal: signal, onStop: confirmed => { onStop(confirmed); } }, checkProject, c, path.join(dir, 'checks', hash(c.id).slice(0, 16))); span.status = checked.status; return checked; });
+                observations.push({ check: c.id, required: c.required !== false, sourceQuote: c.sourceQuote, method: c.method, ...o });
+            }
+            else if (c.method === 'semantic') {
+                const semanticSchema = { type: 'object', additionalProperties: false, required: ['verdict', 'evidencePaths', 'scope', 'limitations'], properties: { verdict: { enum: ['PASS', 'FAIL', 'INCONCLUSIVE'] }, evidencePaths: { type: 'array', items: { type: 'string' } }, scope: { type: 'string' }, limitations: { type: 'string' } } };
+                let review = JSON.parse(await model('semantic', `Independent runtime context: ${JSON.stringify(verificationContext())}. Review only this original requirement against actual project files. Never claim machine execution. Original: ${prompt}\nScope: ${c.requirement}\nActual preceding command/web observations (trusted runner results, not executor claims): ${JSON.stringify(observations)}. Trusted platform observations: ${JSON.stringify(state.trustedVerificationEvidence)}. Repository task: ${Boolean(state.repo)}; original-repository and patch checks are NOT_APPLICABLE for a new project. Review only semantic/static quality; do not declare runtime evidence missing merely because you did not execute it yourself when it is supplied above. Do not invent new required criteria. Cite candidate-relative paths or observation:<id> for these actual observations.`, 'read-only', semanticSchema));
+                const corrected = await repairSemanticReferences({ review, files: before, observations: [...observations, ...state.trustedVerificationEvidence], roots: [path.join(lastModelWork(), 'project')], knownRawRefs: knownRawRefs(), repair: async (feedback) => JSON.parse(await model('semantic-references', `Correct citation references ONLY. Do not change verdict, scope or limitations. Preserve already valid citations. Do not replace a failed or unverified observation with a claim of success. Read actual candidate files if necessary; cite only supplied current observations, candidate files or recorded raw logs. If evidence is unavailable return original references so the runtime rejects them. Original requirement: ${prompt}\nCurrent actual observations: ${JSON.stringify([...observations, ...state.trustedVerificationEvidence])}\nCitation feedback: ${JSON.stringify(feedback)}`, 'read-only', { type: 'object', additionalProperties: false, required: ['evidencePaths'], properties: { evidencePaths: { type: 'array', items: { type: 'string' } } } })) });
+                review = corrected.review;
+                const { invalidEvidencePaths, referenceCorrection } = corrected;
+                observations.push({ check: c.id, required: c.required !== false, sourceQuote: c.sourceQuote, method: 'semantic', review, invalidEvidencePaths, referenceCorrection, evidenceHint: invalidEvidencePaths.length ? 'Use candidate-relative files, observation:<actual check ID>, or an existing recorded native call log; unknown external files are not evidence.' : undefined, status: review.verdict === 'PASS' && review.evidencePaths.length && !invalidEvidencePaths.length ? 'PASS' : review.verdict === 'FAIL' ? 'FAIL' : 'INCONCLUSIVE' });
+            }
+            else
+                throw Error('Unsupported verification capability');
+            observations[observations.length - 1] = bindObservation(observations.at(-1), c, state.acceptanceContract, planDigest, state.candidateId, verificationId);
+            await atomic(path.join(dir, 'observations.json'), observations);
+            if (!isStopped())
+                throw Error('STOP_UNCONFIRMED: verification resources');
+        }
+        if (state.repo) {
+            originalObservation = await observeInput(state.repo);
+            const unchanged = sameFiles(state.inputManifest.files, originalObservation.files) && state.inputManifest.head === originalObservation.head && state.inputManifest.gitStatus === originalObservation.gitStatus && state.inputManifest.metadataStatus === originalObservation.metadataStatus && originalObservation.metadataStatus !== 'ERROR' && originalObservation.metadataStatus !== 'INVALID_GIT_MARKER';
+            observations.push({ check: 'original-input-integrity', method: 'platform', status: unchanged ? 'PASS' : 'FAIL', baselineRef: path.join(root, 'baseline.json'), actual: originalObservation, meaning: 'Read-only observed file hashes, HEAD and dirty status compared with authorized input; no original writes are requested by runtime.' });
+            await atomic(path.join(dir, 'original-input-observation.json'), originalObservation);
+        }
+        observations.push(...prepared.platformObservations);
+        const checkedFiles = await manifest(checkProject);
+        const changedInputs = Object.keys(before).filter(f => before[f] !== checkedFiles[f]);
+        if (changedInputs.length)
+            observations.push({ check: 'source-integrity', method: 'command', status: 'FAIL', changedInputs });
+        const unchanged = JSON.stringify(before) === JSON.stringify(await manifest(project));
+        const result = { verificationId, planRef: path.join(dir, 'plan.json'), candidateId: state.candidateId, contractDigest: state.acceptanceContract.digest, planDigest, coverage: plan.coverage, observations, unchanged, status: observations.length && unchanged && observations.every(o => o.required === false || o.status === 'PASS') ? 'PASS' : 'FAIL' };
+        await atomic(path.join(dir, 'report.json'), result);
+        return { report: result, originalObservation };
+    });
+}

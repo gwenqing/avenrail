@@ -1,0 +1,74 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { atomic } from './run.js';
+import { readPlanArtifact } from './plan-artifact.js';
+import type { Metrics } from './runtime-metrics.js';
+export type RolePreparation = {
+    root: string;
+    work: string;
+    project: string;
+    index: number;
+    role: string;
+    prompt: string;
+    sandbox: 'read-only' | 'workspace-write';
+    outputSchema?: object;
+    threadId?: string;
+    planSchema: object;
+    deadline: number;
+    roleSeconds: {
+        controller: number;
+        executor: number;
+        verifier: number;
+    };
+    signal: AbortSignal;
+    metrics: Metrics;
+};
+/** Transport and scratch files only: this module never publishes run status or verification. */
+export async function prepareRoleCall(input: RolePreparation) {
+    const { root, work, project, index, role, prompt, sandbox, threadId, planSchema, deadline, roleSeconds, signal, metrics } = input;
+    let { outputSchema } = input;
+    const dir = path.join(root, 'calls', String(index) + '-' + role);
+    await fs.mkdir(dir, { recursive: true });
+    let schemaFile: string | undefined;
+    if (role === 'verifier')
+        outputSchema = { type: 'object', additionalProperties: false, required: ['planFile'], properties: { planFile: { type: 'string', enum: ['plan.json'] } } };
+    if (outputSchema) {
+        schemaFile = path.join(dir, 'schema.json');
+        await atomic(schemaFile, outputSchema);
+    }
+    const modelWork = sandbox === 'read-only' ? path.join(root, 'inputs', String(index)) : work;
+    if (sandbox === 'read-only') {
+        await fs.mkdir(modelWork, { recursive: true });
+        await metrics.measure('snapshot', 'role-input', async () => fs.cp(project, path.join(modelWork, 'project'), { recursive: true }));
+    }
+    const scratch = path.join(work, 'model-scratch', String(index));
+    await fs.mkdir(scratch, { recursive: true });
+    const request = { work: modelWork, dir, prompt: role === 'verifier' ? prompt + `\nPLAN TRANSPORT: Write the FULL plan JSON matching this schema ${JSON.stringify(planSchema)} to the fixed writable scratch file ${path.join(scratch, 'plan.json')}. This scratch is already authorized; candidate source remains read-only. Do not execute checks. You may use scripts solely to construct/edit JSON here and may copy/edit prior plans or UNACCEPTED_DRAFT artifacts from recorded read-only paths. Review a same-candidate draft before confirming it; draft existence is never acceptance evidence. All checks including semantic checks MUST have positive timeoutMs, nonempty id and sourceRefs, full schema fields and exact required sourceQuote. Group related semantic requirements instead of redundant model calls. Preserve every original requirement. You need not read unrelated prior runs or generate a fresh harness when a matching draft can be reviewed and corrected. Do not repeat the plan in messages. Your final response MUST be only {"planFile":"plan.json"}. The runtime seals the actual file before running checks.` : prompt, sandbox, threadId, readRoots: sandbox === 'read-only' ? [root] : [], scratch: sandbox === 'read-only' ? scratch : undefined, scoped: true, loopback: role === 'executor', schema: schemaFile, deadline: Math.min(deadline, Date.now() + (1000 * (role === 'executor' ? roleSeconds.executor : role.startsWith('controller') ? roleSeconds.controller : roleSeconds.verifier))), signal: signal };
+    return { dir, modelWork, scratch, role, request };
+}
+export type PreparedRole = Awaited<ReturnType<typeof prepareRoleCall>>;
+export async function collectRoleDraft(prepared: PreparedRole, r: any, candidateId: string) {
+    const { role, scratch, dir } = prepared;
+    if (role === 'verifier') {
+        r.planCandidateId = candidateId;
+        try {
+            const draft = await readPlanArtifact(scratch, { planFile: 'plan.json' });
+            const draftRef = path.join(dir, 'unaccepted-plan-draft.json');
+            await fs.writeFile(draftRef, draft, { flag: 'wx' });
+            r.planDraft = { candidateId: candidateId, path: draftRef, status: 'UNACCEPTED_DRAFT', meaning: 'Planning only, never executed or counted as verification; next verifier must review and confirm a new sealed plan.' };
+        }
+        catch { }
+    }
+}
+export async function readRoleOutput(prepared: PreparedRole) {
+    const { role, scratch, dir } = prepared;
+    const raw = await fs.readFile(path.join(dir, 'stdout.jsonl'), 'utf8');
+    const messages = raw.trim().split('\n').map(l => JSON.parse(l)).filter(e => e.type === 'item.completed' && e.item?.type === 'agent_message');
+    const finalMessage = messages.at(-1)?.item.text ?? '';
+    if (role === 'verifier') {
+        const plan = await readPlanArtifact(scratch, JSON.parse(finalMessage));
+        await fs.writeFile(path.join(dir, 'plan-artifact.json'), plan, { flag: 'wx' });
+        return plan;
+    }
+    return finalMessage;
+}
