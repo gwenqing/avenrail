@@ -4,8 +4,8 @@ import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 const args=process.argv.slice(2),option=name=>args[args.indexOf(name)+1];
-if(args.includes('--version')){console.log('fixture-claude 1.0');process.exit(0);}
-if(args.includes('--help')){console.log('--restricted --tools --strict-mcp-config --setting-sources --settings --permission-mode --output-format --disable-slash-commands --json-schema --resume');process.exit(0);}
+if(args.includes('--version')){console.log('2.1.248 (Claude Code)');process.exit(0);}
+if(args.length===1&&args.includes('--help')){console.log('Usage: claude [options] [prompt]');process.exit(0);}
 assert.equal(option('--tools'),'');assert.equal(option('--setting-sources'),'');
 assert.ok(args.includes('--restricted'));assert.ok(args.includes('--strict-mcp-config'));
 assert.equal(option('--permission-mode'),'dontAsk');assert.equal(option('--allowedTools'),'mcp__avenrail__run');
@@ -14,6 +14,8 @@ assert.equal(settings.disableAllHooks,true);
 const configFile=option('--mcp-config');
 const config=JSON.parse(await fs.readFile(configFile,'utf8')).mcpServers.avenrail;
 assert.equal((await fs.stat(configFile)).mode&0o777,0o600);
+// Full-argv preflight validates safety arguments but never contacts MCP or a model.
+if(args.includes('--help')){assert.ok(args.includes('--json-schema'));assert.ok(args.includes('--resume'));console.log('Usage: claude [options] [prompt]');process.exit(0);}
 let prompt='';for await(const chunk of process.stdin)prompt+=chunk;
 const emit=e=>console.log(JSON.stringify(e));
 const session=option('--resume')&&args.includes('--resume')?option('--resume'):'fixture-session';
@@ -27,3 +29,4 @@ const checked=await rpc(3,'tools/call',{name:'run',arguments:{argv:[process.exec
 if(checked.result.isError){emit({type:'result',subtype:'error_during_execution',is_error:true,session_id:session,errors:['fixture command failed']});process.exit(1);}
 const structured=args.includes('--json-schema')?{ok:true}:undefined;
 emit({type:'result',subtype:'success',is_error:false,session_id:prompt.includes('FIXTURE_SESSION_MISMATCH')?'other-session':session,result:'fixture completed',structured_output:structured,usage:{input_tokens:7,output_tokens:3},total_cost_usd:0});
+

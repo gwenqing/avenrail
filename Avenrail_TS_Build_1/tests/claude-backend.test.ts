@@ -6,7 +6,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {openToolBroker,type BrokerRunner} from '../src/executors/tool-broker.js';
-import {executeClaude,claudeArguments} from '../src/executors/claude.js';
+import {executeClaude,claudeArguments,supportedClaudeVersion} from '../src/executors/claude.js';
 import {monitorOwned} from '../src/process.js';
 
 async function withBroker(fn:(b:any,rpc:any,count:()=>number)=>Promise<void>){
@@ -112,4 +112,31 @@ test('Claude flag construction has no host tool or permission bypass path',()=>{
  assert.equal(args[args.indexOf('--tools')+1],'');assert.equal(args[args.indexOf('--permission-mode')+1],'dontAsk');
  assert.ok(args.includes('--restricted'));assert.ok(args.includes('--strict-mcp-config'));
  assert.equal(args.some(a=>/dangerously|bypassPermissions/.test(a)),false);
+});
+
+
+test('recognized stable Claude versions enforce the restricted-mode floor numerically',()=>{
+ for(const version of ['2.1.248','2.1.248 (Claude Code)','2.1.300','2.2.0','3.0.0'])assert.equal(supportedClaudeVersion(version),true,version);
+ for(const version of ['2.1.247','2.1.99','2.0.999','1.9.999','garbage','2.1.248-beta.1','2.1.248-extra','02.1.248','2.1.248\n3.0.0'])assert.equal(supportedClaudeVersion(version),false,version);
+});
+test('old, unknown, missing safety flag and failed preflight never start model or tools',async()=>{
+ for(const scenario of ['old','unknown','restricted','strict-mcp','timeout','failed-version']){
+  const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-probe-'));
+  try{
+   const executable=path.join(root,'cli.mjs'),marker=path.join(root,'model-started');
+   await fs.writeFile(executable,`#!/usr/bin/env node
+import fs from 'node:fs';
+const args=process.argv.slice(2);
+if(args.includes('--version')){console.log(${JSON.stringify(scenario==='old'?'2.1.247':scenario==='unknown'?'custom 2.1.248':'2.1.248 (Claude Code)')});process.exit(${scenario==='failed-version'?1:0});}
+if(args.includes('--help')){
+ ${scenario==='timeout'?'setTimeout(()=>{},30000);':scenario==='restricted'||scenario==='strict-mcp'?`if(args.includes('${scenario==='restricted'?'--restricted':'--strict-mcp-config'}'))process.exit(1);`:'process.exit(1);'}
+}else{fs.writeFileSync(${JSON.stringify(marker)},'unexpected model start');process.exit(1);}
+`,{mode:0o755});
+   let calls=0;
+   const result=await executeClaude({work:root,dir:path.join(root,'call'),prompt:'never sent',scoped:true,sandbox:'workspace-write',deadline:Date.now()+(scenario==='timeout'?700:5000),signal:new AbortController().signal},{executable,createRunner:()=>async()=>{calls++;throw Error('must not run');}});
+   assert.ok(['BLOCKED','DEADLINE'].includes(result.status));assert.equal(result.pid,undefined);assert.equal(calls,0);assert.equal(result.stopConfirmed,true);
+   assert.equal(await fs.stat(marker).then(()=>true,()=>false),false);
+   assert.equal(await fs.stat(path.join(root,'call','mcp-private.json')).then(()=>true,()=>false),false);
+  }finally{await fs.rm(root,{recursive:true,force:true});}
+ }
 });

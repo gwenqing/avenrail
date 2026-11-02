@@ -8,8 +8,16 @@ import {openToolBroker,type BrokerRunner} from './tool-broker.js';
 import {claudeOutput} from './output.js';
 import type {NativeRequest,NativeResult} from './types.js';
 export const claudePath=process.env.AVENRAIL_CLAUDE_PATH ?? 'claude';
-const requiredFlags=['--restricted','--tools','--strict-mcp-config','--setting-sources','--settings',
-  '--permission-mode','--output-format','--disable-slash-commands','--json-schema','--resume'];
+/** Official --restricted support starts at 2.1.248. Unknown/prerelease builds fail closed.
+ * Help text is deliberately incomplete and is not a capability manifest.
+ */
+export function supportedClaudeVersion(raw:string):boolean {
+  const match=/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?: \(Claude Code\))?$/.exec(raw.trim());
+  if(!match)return false;
+  const [major,minor,patch]=match.slice(1).map(Number);
+  return [major,minor,patch].every(Number.isSafeInteger)&&
+    (major>2 || major===2&&(minor>1 || minor===1&&patch>=248));
+}
 export function claudeArguments(input:{configFile:string;settingsFile:string;schema?:string;threadId?:string}) {
   return ['--print','--verbose','--output-format','stream-json','--restricted','--tools','',
     '--strict-mcp-config','--mcp-config',input.configFile,'--setting-sources','',
@@ -35,9 +43,8 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
     await fs.mkdir(input.dir,{recursive:true});await fs.writeFile(path.join(input.dir,'input.md'),input.prompt);
     // Capability checks are bounded; unsupported CLIs fail closed, never retry with relaxed flags.
     const version=spawnSync(executable,['--version'],{encoding:'utf8',timeout:Math.max(1,Math.min(5000,input.deadline-Date.now()))});
-    const help=spawnSync(executable,['--help'],{encoding:'utf8',timeout:Math.max(1,Math.min(5000,input.deadline-Date.now()))});
     facts.executorVersion=version.stdout?.trim()||'UNAVAILABLE';
-    if(version.status!==0||help.status!==0||requiredFlags.some(f=>!help.stdout?.includes(f)))throw Error('Claude CLI missing or lacks required restricted/tool/schema capabilities');
+    if(version.error||version.status!==0||!supportedClaudeVersion(facts.executorVersion))throw Error('Claude CLI requires a recognized stable version >= 2.1.248 for restricted execution');
     await fs.writeFile(path.join(input.dir,'version.log'),facts.executorVersion+'\n');
     const schema=input.schema?await fs.readFile(input.schema,'utf8'):undefined;
     if(schema)JSON.parse(schema);
@@ -53,6 +60,14 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
     await fs.writeFile(configFile,JSON.stringify({mcpServers:{avenrail:broker.config}}),{flag:'wx',mode:0o600});
     await fs.writeFile(settingsFile,JSON.stringify({disableAllHooks:true,enabledPlugins:{},permissions:{defaultMode:'dontAsk'}}),{flag:'wx',mode:0o600});
     const argv=claudeArguments({configFile,settingsFile,schema,threadId:input.threadId});
+    // Parse the full security argv without a prompt/model call. Version is the
+    // support guarantee: --help may short-circuit validation in some CLI builds,
+    // so a successful preflight is NOT proof of runtime isolation semantics.
+    input.signal.throwIfAborted();if(Date.now()>=input.deadline)throw Error('Role deadline reached');
+    const probe=spawnSync(executable,[...claudeArguments({configFile,settingsFile,
+      schema:schema??'{"type":"object"}',threadId:input.threadId??'00000000-0000-4000-8000-000000000001'}),'--help'],
+      {cwd:input.work,encoding:'utf8',input:'',timeout:Math.max(1,Math.min(5000,input.deadline-Date.now())),maxBuffer:1024*1024});
+    if(probe.error||probe.status!==0)throw Error('Claude CLI rejected required restricted/tool/schema arguments during no-model preflight');
     facts.argv=argv;facts.executable=executable;facts.isolation='Avenrail broker / codex-native-v1';
     await fs.writeFile(path.join(input.dir,'intent.json'),JSON.stringify(facts,null,2));
     stdout=await fs.open(path.join(input.dir,'stdout.jsonl'),'wx');stderr=await fs.open(path.join(input.dir,'stderr.log'),'wx');
@@ -91,3 +106,4 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
   try{await fs.writeFile(path.join(input.dir,'summary.json'),JSON.stringify(facts,null,2));}catch(e){facts.persistenceError=String(e);if(facts.status==='GENERATED')facts.status='ERROR';}
   return facts;
 }
+

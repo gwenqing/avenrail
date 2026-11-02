@@ -51,7 +51,7 @@ npm run dev -- run --executor codex --no-follow-ups --prompt '你的需求'
 npm run dev -- resume next-RUN_ID --executor claude
 ```
 
-`doctor` 仍是原有 Codex 环境探测，不伪称验证了 Claude。Claude CLI 必须支持 `--restricted` 等本实现使用的选项；运行前探测 help，缺少能力即拒绝。
+`doctor` 仍是原有 Codex 环境探测，不伪称验证了 Claude。Claude CLI 必须支持 `--restricted` 等本实现使用的选项；运行前要求可识别的正式版本 >= 2.1.248，并用完整安全参数加 `--help` 做无模型预检；不再根据 help 文本是否列出参数判断能力。旧版本、未知/预发布版本、预检失败或超时均拒绝。
 
 本轮没有改动依赖或锁文件，HTTP MCP broker 使用 Node 内置模块。
 
@@ -87,3 +87,15 @@ node --import tsx scripts/p1-native-smoke.ts --run-native --executor both
 - https://modelcontextprotocol.io/specification/2025-03-26/basic/transports
 
 序列化状态仍不是 WAL；本次不承诺恰好执行一次或任意崩溃自动恢复。需求初始遗漏/误分类、检查器语义错误仍是 P0 文档列出的剩余边界。
+
+## 2026-11-02 CLI 探测修复验证
+
+官方 CLI reference 明确 help 不列出全部参数，restricted 从 2.1.248 开始支持。原实现对“仅输出 Usage、但实际支持参数”的协议 fixture 返回 BLOCKED；修复后同一反例完成真实子进程/HTTP broker 流程。
+
+版本按数值比较，接受纯三段版本或官方 `(Claude Code)` 后缀；拒绝旧版、未知和预发布标识。完整 argv 的 help 预检包含 schema/resume，不发送 prompt，不发起模型调用。保留 restricted、空 tools、dontAsk、严格 MCP、禁用 hooks 等配置；失败不放宽参数重试。
+
+注意：help 可能提前退出，预检成功不等于逐项能力或隔离证明。版本是官方支持的主要依据，CLI 二进制/管理员策略仍需信任；真实运行保留完整安全 argv。不支持参数导致非零退出仍不能获得 GENERATED。不能防御伪造版本或静默忽略参数的恶意 CLI。
+
+本轮环境 Node v24.22.1 / Linux，没有 tsx/TypeScript 编译器及真实 Claude/Codex CLI。通过 Node 内置 stripTypeScriptTypes 将定向源码转换为 JS 后使用 node:test 执行：62 项适配器/核心测试 + 30 项主循环测试，92/92 PASS。新增正反例覆盖不完整 help、版本边界、未知版本、restricted/strict MCP 拒绝、版本退出失败、预检超时和零模型/工具启动；已有 Codex 默认隔离参数与会话兼容测试通过。主循环仍使用明确模型/隔离替身。初次主循环检查缺少本地源文件，补齐相同基线文件后通过；不是产品修复。
+
+没有执行 npm ci、完整 build/npm test 或严格类型检查；没有真实 CLI、模型、macOS 隔离验证。可进入受支持机器上的原生验收阶段，继续保持 Draft，尚不能认定可发布。
