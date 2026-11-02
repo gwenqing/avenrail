@@ -103,6 +103,7 @@ async function scenario(name){
   if(modules.has(id))return modules.get(id);
   let module;
   if(id==='node:perf_hooks') stubs[id]=await import(id);
+  if(id==='node:module') stubs[id]=nodeModule;
   if(stubs[id]){const values=stubs[id];module=new vm.SyntheticModule(Object.keys(values),function(){for(const [key,value] of Object.entries(values))this.setExport(key,value);},{context});}
   else{
    const allowed=['acceptance','coverage','plan-syntax','role-runner','verification','delivery','runtime-metrics','decision-context','run-store','follow-up','plan-reuse','executors/types','executors/output'];

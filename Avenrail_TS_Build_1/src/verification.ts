@@ -79,7 +79,7 @@ export async function executeVerification(input: {
             for(const format of probe.formats){
                 const sourceFile=path.join(syntaxDir,hash(c.id)+'.'+format);await fs.writeFile(sourceFile,probe.source,{flag:'wx'});
                 const result=await command([process.execPath,'--check',sourceFile],checkProject,Math.min(10000,c.timeoutMs));last=result;
-                syntax.push({check:c.id,format,scope:'PARSE_ONLY_NOT_ACCEPTANCE_EVIDENCE',...result});
+                syntax.push({check:c.id,format,typeErasure:probe.typeErasure,scope:'PARSE_ONLY_NOT_ACCEPTANCE_EVIDENCE',...result});
                 await atomic(syntaxRef,syntax);
                 if(!isStopped())throw Error('STOP_UNCONFIRMED: check syntax preflight');
                 if(!result.timedOut&&result.exit.code===0){parsed=true;break;}

@@ -24,6 +24,13 @@ test('syntax probe parses real valid/invalid generated code without executing it
   assert.deepEqual(module.formats,['mjs']);const esmFile=path.join(dir,'source.mjs');await fs.writeFile(esmFile,module.source);
   const esm=spawnSync(process.execPath,['--check',esmFile],{encoding:'utf8',timeout:5000});
   assert.equal(esm.status,0,esm.stderr);
+  const typedSupport=spawnSync(process.execPath,['-e','const value: number = 1;'],{encoding:'utf8',timeout:5000});
+  if(typedSupport.status===0){
+   const typed=inlineNodeSyntaxProbe(['node','-e','const value: number = 1;'+source])!;
+   assert.equal(typed.typeErasure,true);const typedFile=path.join(dir,'typed.cjs');await fs.writeFile(typedFile,typed.source);
+   const parsed=spawnSync(process.execPath,['--check',typedFile],{encoding:'utf8',timeout:5000});
+   assert.equal(parsed.status,0,parsed.stderr);await assert.rejects(fs.access(sentinel));
+  }
  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });
 
