@@ -99,6 +99,20 @@ export function bindCoverageSchema(base:any, contract:AcceptanceContract) {
  return schema;
 }
 
+/** Quotes remain exact original text; the full request preserves scope beyond short anchors. */
+export function bindDecisionSchema(base:any, original:string, previousQuotes:string[]=[]) {
+ const schema=structuredClone(base);
+ const quotes=[...new Set([original,...previousQuotes,
+  ...original.split(/[\n,;。；，]/u).map(part=>part.trim()).filter(Boolean).slice(0,64),
+  ...original.match(/[^\s,;。；，]+/gu)??[],
+ ].filter(quote=>quote.length>0&&original.includes(quote)))];
+ const retained=new Set([original,...previousQuotes.filter(quote=>original.includes(quote))]);
+ const anchors=[...new Set([...retained,...quotes.filter(quote=>!retained.has(quote)).slice(0,128)])];
+ const taskView=schema.properties.taskView.anyOf.find((branch:any)=>branch.type==='object');
+ taskView.properties.requirements.items.properties.sourceQuote={type:'string',enum:anchors};
+ return schema;
+}
+
 /** These labels constrain admissible evidence, not the truth of arbitrary generated test code. */
 export function validatePlan(plan:any, contract:AcceptanceContract, original:string):string {
  validateContract(contract, original);

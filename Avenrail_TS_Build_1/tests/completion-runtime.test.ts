@@ -12,6 +12,14 @@ test('complete runtime wiring: real file/Node/Git checks, explicit model/isolati
   assert.equal(r[name].status,'SUCCESS');assert.equal(r[name].savedStatus,'SUCCESS');assert.equal(r[name].artifactExists,true);
   assert.equal(r[name].stopConfirmed,true);assert.deepEqual(r[name].listenerDelta,{sigint:0,sigterm:0});
  });
+ await t.test('invalid generated syntax is preserved as a planning error, then real checks still execute',()=>{
+  const repaired=r['syntax-repair'];assert.equal(repaired.status,'SUCCESS');
+  assert.equal(repaired.syntaxProbes,3);assert.equal(repaired.commands,1);
+  assert.equal(repaired.planRecords.length,1);assert.equal(repaired.verifiers,2);
+  const failure=repaired.history.find((h:any)=>h.result?.error?.includes('Invalid generated Node assertion'));
+  assert.ok(failure);assert.equal(failure.result.status,'ERROR');assert.equal(failure.result.verificationId,undefined);
+  assert.deepEqual(repaired.history.map((h:any)=>h.decision.kind),['delegate','verify','verify','finalize']);
+ });
  await t.test('successful automatic path uses four roles rather than six, with same checked source',()=>{
   assert.deepEqual(r['auto-happy'].roles,['controller','executor','verifier','coverage']);assert.equal(r.happy.callCount,6);
   assert.equal(r['auto-happy'].candidateDigest,r.happy.candidateDigest);

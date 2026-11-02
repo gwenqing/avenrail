@@ -8,7 +8,7 @@ import { buildDecisionContext } from './decision-context.js';
 import { createRunStore } from './run-store.js';
 import { fileURLToPath } from 'node:url';
 import { planSchema as basePlanSchema } from './verification-tools.js';
-import { requirementSchema, mergeContract, validateContract, acceptancePlanSchema, bindPlanSchema, bindCoverageSchema } from './acceptance.js';
+import { requirementSchema, mergeContract, validateContract, acceptancePlanSchema, bindPlanSchema, bindCoverageSchema, bindDecisionSchema } from './acceptance.js';
 const planSchema = reusePlanSchema(acceptancePlanSchema(basePlanSchema));
 import { coverageSchema, coverageGate, finalizationBinding } from './coverage.js';
 import { commandRunner, type CommandRunner } from './command-runner.js';
@@ -112,7 +112,8 @@ export async function runNext(input: {
                 if (state.controllerCalls > state.limits.decisions)
                     throw Error('Controller call budget exhausted');
             }
-            const prepared = await prepareRoleCall({ root, work, project, index: state.calls.length + 1, role, prompt, sandbox, outputSchema, threadId, planSchema: state.acceptanceContract ? bindPlanSchema(planSchema, state.acceptanceContract) : planSchema, deadline: state.deadline, roleSeconds: state.limits.roleSeconds, signal: abort.signal, metrics });
+            const generationSchema=role.startsWith('controller')?bindDecisionSchema(outputSchema,state.originalRequest,(state.acceptanceContract?.requirements??state.taskView?.requirements??[]).map((r:any)=>r.sourceQuote)):outputSchema;
+            const prepared = await prepareRoleCall({ root, work, project, index: state.calls.length + 1, role, prompt, sandbox, outputSchema:generationSchema, threadId, planSchema: state.acceptanceContract ? bindPlanSchema(planSchema, state.acceptanceContract) : planSchema, deadline: state.deadline, roleSeconds: state.limits.roleSeconds, signal: abort.signal, metrics });
             const { dir } = prepared;
             span.inputBytes = Buffer.byteLength(prepared.request.prompt, 'utf8');
             span.rawRef = dir;

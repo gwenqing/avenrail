@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mergeContract,acceptancePlanSchema,bindPlanSchema,bindCoverageSchema} from '../src/acceptance.js';
+import {mergeContract,acceptancePlanSchema,bindPlanSchema,bindCoverageSchema,bindDecisionSchema} from '../src/acceptance.js';
 import {coverageSchema} from '../src/coverage.js';
 import {planSchema} from '../src/verification-tools.js';
 
@@ -9,6 +9,17 @@ const contract=mergeContract(undefined,[
  {id:'doc',text:'Provide usage instructions',sourceQuote:'Document',evidenceKind:'artifact'},
  {id:'design',text:'Review design',sourceQuote:'Design',evidenceKind:'semantic'},
 ],'Run. Document. Design.');
+
+test('decision quotes select exact original anchors and preserve legacy quotes and full scope',()=>{
+ const original='Actually verify positive, negative, empty and unchanged-input cases.';
+ const base={properties:{taskView:{anyOf:[{type:'null'},{type:'object',properties:{requirements:{items:{properties:{sourceQuote:{type:'string'}}}}}}]}}};
+ const before=structuredClone(base),bound=bindDecisionSchema(base,original,['positive, negative','Invented quote']);
+ const quote=bound.properties.taskView.anyOf[1].properties.requirements.items.properties.sourceQuote;
+ assert.ok(quote.enum.includes(original));assert.ok(quote.enum.includes('negative'));
+ assert.ok(quote.enum.includes('positive, negative'));assert.ok(!quote.enum.includes('verify negative'));
+ assert.ok(!quote.enum.includes('Invented quote'));assert.ok(quote.enum.every((value:string)=>original.includes(value)));
+ assert.deepEqual(base,before);
+});
 // Evaluate the generated enum/anyOf binding constraints independently of runtime gates.
 function admits(schema:any,value:any):boolean {
  if(schema.anyOf)return schema.anyOf.some((branch:any)=>admits(branch,value));

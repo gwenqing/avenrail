@@ -29,8 +29,8 @@ async function scenario(name){
  const original=design?'Only write a design document.':omission?'Return 2. Preserve input.':'Return 2.';
  const requirements=[{id:'R1',text:design?'Only write a design document.':'Return 2.',sourceQuote:design?original:'Return 2.',evidenceKind:design?'semantic':'behavior'}];
  if(omission)requirements.push({id:'R2',text:'Preserve input.',sourceQuote:'Preserve input.',evidenceKind:'behavior'});
- const steps=name==='no-contract'?['delegate','stop']:name==='stale'?['delegate','verify','verify','finalize','stop']:name==='downgrade'?['delegate','verify','delegate','stop']:['delegate','verify','finalize','stop'];
- let index=0,verifiers=0,executors=0,state,leasesReleased=0,commands=0;const roles=[],requestTrace=[];
+ const steps=name==='no-contract'?['delegate','stop']:(name==='stale'||name==='syntax-repair')?['delegate','verify','verify','finalize','stop']:name==='downgrade'?['delegate','verify','delegate','stop']:['delegate','verify','finalize','stop'];
+ let index=0,verifiers=0,executors=0,state,leasesReleased=0,commands=0,syntaxProbes=0;const roles=[],requestTrace=[];
  const initialListeners={sigint:process.listenerCount('SIGINT'),sigterm:process.listenerCount('SIGTERM')};
  const persist=async(file,value)=>{if(name==='metrics-write-error'&&path.basename(file)==='metrics.json')throw Error('Injected metrics write failure');if(name==='persistence-error'&&path.basename(file)==='run.json'&&value.calls?.some(c=>/executor$/.test(c.dir)))throw Error('Injected state persistence failure');return atomic(file,value);};
  const context=vm.createContext({process,console:{...console,log(){}},setTimeout,clearTimeout,AbortController,structuredClone,Buffer});
@@ -44,7 +44,7 @@ async function scenario(name){
    await fs.writeFile(path.join(request.cwd,'inside-canary'),'OK');input.onStop(true);
    return {exit:{code:0},stdout:'OUTSIDE_READ_AND_WRITE_DENIED',stderr:'',timedOut:false};
   }
-  if(request.argv[1]!=='--check')commands++; // Parse-only diagnostics are not product checks.
+  if(request.argv[1]==='--check')syntaxProbes++;else commands++; // Parse-only diagnostics are not product checks.
   const r=spawnSync(request.argv[0],request.argv.slice(1),{cwd:request.cwd,encoding:'utf8',timeout:5000});
   const stdoutFile=path.join(root,'command-'+Date.now()+'-'+Math.random()+'.log');await fs.writeFile(stdoutFile,r.stdout??'');
   input.onStop(true);return {argv:request.argv,stdoutFile,exit:{code:r.status},stdout:r.stdout,stderr:r.stderr,timedOut:Boolean(r.error)};
@@ -73,6 +73,7 @@ async function scenario(name){
     requirementIds:[r.id],evidenceKind:r.evidenceKind,assertion:{subject:design?'DESIGN.md':'app.mjs',exercise:design?'Read design':'Run program',expected:r.text},
     method:design?'semantic':'command',argv:design?[]:[process.execPath,'app.mjs'],expectedExit:0,expectedStdout:name==='downgrade'?'NOT_PRESENT':'2',timeoutMs:5000,service:null,steps:[]
    }))};
+   if(name==='syntax-repair')plan.checks[0].argv=verifiers===1?[process.execPath,'-e','const broken = /unterminated(;']:[process.execPath,'--input-type=module','-e',"await import('./app.mjs')"];
    await fs.writeFile(path.join(input.scratch,'plan.json'),JSON.stringify(plan));response={planFile:'plan.json'};
   }else if(role==='semantic'){
    response={verdict:'PASS',evidencePaths:['DESIGN.md'],scope:'Fixture semantic judgment',limitations:'Stub, not a real model review'};
@@ -118,7 +119,7 @@ async function scenario(name){
   const result=await entry.namespace.runNext({prompt:original,repo:originalRepo,maxSeconds:60,maxDecisions:name==='auto-budget'?1:24,followUps:name!=='auto-disabled',executor:name.startsWith('claude-')?'claude':'codex',dataDir:path.join(root,'data')});
   const saved=JSON.parse(await fs.readFile(path.join(result.root,'run.json'),'utf8'));
   const metrics=await fs.readFile(path.join(result.root,'metrics.json'),'utf8').then(JSON.parse).catch(()=>null);
-  return {status:result.status,savedStatus:saved.status,executors,verifiers,commands,executorBackend:saved.executorBackend,executorSession:saved.executorSession,planRecords:saved.planRecords,contractDigest:saved.acceptanceContract?.digest,
+  return {status:result.status,savedStatus:saved.status,executors,verifiers,commands,syntaxProbes,executorBackend:saved.executorBackend,executorSession:saved.executorSession,planRecords:saved.planRecords,contractDigest:saved.acceptanceContract?.digest,
    originalUnchanged:originalRepo?JSON.stringify(originalFiles)===JSON.stringify(await manifest(originalRepo)):null,
    patchExists:result.delivery&&originalRepo?await fs.stat(path.join(result.delivery,'change.patch')).then(s=>s.size>0,()=>false):false,
    metricsWarning:saved.metricsWarning??null,roles,requestTrace,metrics,stopConfirmed:result.stopConfirmed,leasesReleased,partial:result.partial??null,
@@ -130,6 +131,6 @@ async function scenario(name){
  }catch(error){if(name!=='persistence-error')throw error;return {thrown:String(error),roles,leasesReleased,listenerDelta:{sigint:process.listenerCount('SIGINT')-initialListeners.sigint,sigterm:process.listenerCount('SIGTERM')-initialListeners.sigterm}};
  }finally{await fs.rm(root,{recursive:true,force:true});for(const workspace of workspaces)await fs.rm(workspace,{recursive:true,force:true});}
 }
-const names=['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--completion')?['auto-happy','auto-design','auto-omission','auto-fail','auto-stop-unconfirmed','auto-partial','auto-budget','auto-disabled','reuse-repair','reuse-guard','reuse-tampered','claude-loop','claude-repair','claude-existing-repo']:[]),...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
+const names=['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--completion')?['syntax-repair','auto-happy','auto-design','auto-omission','auto-fail','auto-stop-unconfirmed','auto-partial','auto-budget','auto-disabled','reuse-repair','reuse-guard','reuse-tampered','claude-loop','claude-repair','claude-existing-repo']:[]),...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
 const result={};for(const name of names)result[name]=await scenario(name);
 console.log(JSON.stringify(result));
