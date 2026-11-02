@@ -7,6 +7,7 @@ import { repairSemanticReferences } from './coverage.js';
 import { digest as hash, fileManifest as manifest, observeInput, sameFiles } from './project.js';
 import { atomic } from './run.js';
 import type { Metrics } from './runtime-metrics.js';
+import {inlineNodeSyntaxProbe} from './plan-syntax.js';
 const planSchema = reusePlanSchema(acceptancePlanSchema(basePlanSchema));
 type Snapshot = {
     candidateId: string;
@@ -69,6 +70,22 @@ export async function executeVerification(input: {
         await fs.mkdir(checkWork);
         await metrics.measure('snapshot', 'verification-input', async () => fs.cp(project, path.join(checkWork, 'project'), { recursive: true }));
         const checkProject = path.join(checkWork, 'project');
+        const syntax:any[]=[];
+        const syntaxDir=path.join(dir,'syntax-source');await fs.mkdir(syntaxDir);
+        for(const c of plan.checks){
+            const probe=c.method==='command'&&c.expectedExit===0?inlineNodeSyntaxProbe(c.argv):undefined;
+            if(!probe)continue;
+            let parsed=false,last:any;const syntaxRef=path.join(dir,'syntax.json');
+            for(const format of probe.formats){
+                const sourceFile=path.join(syntaxDir,hash(c.id)+'.'+format);await fs.writeFile(sourceFile,probe.source,{flag:'wx'});
+                const result=await command([process.execPath,'--check',sourceFile],checkProject,Math.min(10000,c.timeoutMs));last=result;
+                syntax.push({check:c.id,format,scope:'PARSE_ONLY_NOT_ACCEPTANCE_EVIDENCE',...result});
+                await atomic(syntaxRef,syntax);
+                if(!isStopped())throw Error('STOP_UNCONFIRMED: check syntax preflight');
+                if(!result.timedOut&&result.exit.code===0){parsed=true;break;}
+            }
+            if(!parsed)throw Error('Invalid generated Node assertion '+c.id+'; parse-only preflight failed before product checks. Correct the checker program, preserve the original requirement, and generate a fresh plan. Evidence: '+syntaxRef+'\n'+String(last.stderr).slice(-6000));
+        }
         for (const c of plan.checks) {
             if (c.required !== false && (!c.sourceQuote || !prompt.includes(c.sourceQuote)))
                 throw Error('Required check lacks exact original source quote');

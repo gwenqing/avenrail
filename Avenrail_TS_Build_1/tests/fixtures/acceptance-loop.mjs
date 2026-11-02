@@ -44,7 +44,7 @@ async function scenario(name){
    await fs.writeFile(path.join(request.cwd,'inside-canary'),'OK');input.onStop(true);
    return {exit:{code:0},stdout:'OUTSIDE_READ_AND_WRITE_DENIED',stderr:'',timedOut:false};
   }
-  commands++;
+  if(request.argv[1]!=='--check')commands++; // Parse-only diagnostics are not product checks.
   const r=spawnSync(request.argv[0],request.argv.slice(1),{cwd:request.cwd,encoding:'utf8',timeout:5000});
   const stdoutFile=path.join(root,'command-'+Date.now()+'-'+Math.random()+'.log');await fs.writeFile(stdoutFile,r.stdout??'');
   input.onStop(true);return {argv:request.argv,stdoutFile,exit:{code:r.status},stdout:r.stdout,stderr:r.stderr,timedOut:Boolean(r.error)};
@@ -104,7 +104,7 @@ async function scenario(name){
   if(id==='node:perf_hooks') stubs[id]=await import(id);
   if(stubs[id]){const values=stubs[id];module=new vm.SyntheticModule(Object.keys(values),function(){for(const [key,value] of Object.entries(values))this.setExport(key,value);},{context});}
   else{
-   const allowed=['acceptance','coverage','role-runner','verification','delivery','runtime-metrics','decision-context','run-store','follow-up','plan-reuse','executors/types','executors/output'];
+   const allowed=['acceptance','coverage','plan-syntax','role-runner','verification','delivery','runtime-metrics','decision-context','run-store','follow-up','plan-reuse','executors/types','executors/output'];
    const name=id==='entry'?'next':allowed.find(name=>id==='./'+name+'.js');
    if(!name)throw Error('Unexpected module: '+id);
    const file=path.join(src,name+'.ts');const source=await fs.readFile(file,'utf8');
