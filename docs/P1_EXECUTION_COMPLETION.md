@@ -1,6 +1,8 @@
 # P1 后续实现：条件衔接、检查计划复用、第二模型执行器
 
-基线：PR #2 / `9a528dc32334c39755547f5e8a251bc3038b5f31`。本增量不合并 main，不更改 P0 的 `acceptance.ts` / `coverage.ts`。不是新的业务 profile、Agent 岗位或工作流平台。
+基于已合并的 PR #1/#2。本增量补齐条件动作衔接、检查计划复用和 Claude 执行器，并包含本机原生复核发现的隔离与验收交接修复。
+
+> 最新本机合并前复核（2026-11-03）：构建与 192 项回归通过，6 组原生权限回归通过；分阶段 Codex/Claude 新建和修复任务及额外独立行为检查通过。详见文末。早期 Draft / NOT_RUN 内容为当时的历史记录。
 
 ## 已实现
 
@@ -69,7 +71,7 @@ npm run dev -- resume next-RUN_ID --executor claude
 
 ### 原生复核入口
 
-在支持原生隔离并完成两个 CLI 登录的环境，阅读脚本后显式运行：
+在支持原生隔离、两个 CLI 的认证或用户授权的 API 环境已配置的机器上，阅读脚本后显式运行：
 
 ```sh
 node --import tsx scripts/p1-native-smoke.ts --run-native --executor both
@@ -124,4 +126,37 @@ macOS / Node v24.22.0；使用仓库锁定依赖（npm ci --offline 成功，依
 
 真实 Codex / macOS 原生隔离冒烟测试：新建库和已有项目修复均 SUCCESS，各 6 次真实角色调用；两份交付均经额外原生隔离命令独立验证，INDEPENDENT_PASS。修复场景保留原始 index.mjs、keep.txt，交付 keep.txt 字节不变，并实际通过补丁应用检查。两个场景首次 artifact/method 错配计划被拒绝，Controller 重新生成后通过；旧失败保留。自动 verify/finalize 衔接真实执行。
 
-Claude 原生验证仍未完成：本机默认 CLI 2.1.101 低于要求，临时 CLI 2.1.316 启动返回未登录。用户指定 claude-switcher 选项 2 的 lyozc 配置；该配置使用自定义服务，进一步真实调用被自动审批拒绝，等待用户明确授权向该服务发送配置凭据及测试任务/源码上下文。未绕过审批，未将 Claude fixture 通过算作真实模型通过。
+早期 Claude 调用曾受旧 CLI 版本和未配置 API 环境阻断；用户后续明确授权使用其已有自定义服务配置。认证值、模型日志和生成的应用保留在本机，不提交到仓库。
+
+
+## 最终本机合并前复核（2026-11-03）
+
+macOS / Node v24.22.0，锁定依赖未修改。完整 `npm run build` PASS；完整 `npm test` **192/192 PASS**，0 失败、跳过或取消。部分接线测试使用明确模型/隔离替身；另行执行下面的真实原生测试。
+
+### 本机发现并修复的问题
+
+- 显式工作区写权限与更具体的隐式 cwd 只读项冲突，导致 Claude 在项目子目录写文件被拒绝。消除隐式覆盖，保留显式只读根、denyRoots 和 cwd 敏感文件拒绝项。
+- 生成计划与覆盖审查使用固定的已登记需求 ID、证据类别、契约摘要和引用元数据；运行后原有绑定、覆盖、停止和源码一致性 Gate 继续执行。初始引用提供原文例子，仍允许任意合法连续原文片段。Controller 视图隐藏未登记的 synthetic original 占位项，完整原始需求和实际旧需求保留。
+- Controller 使用按动作区分的 action 传输结构，固定合法的 onSuccess/reuseVerificationId 组合；最终交付引用 verificationId，reuseVerificationId 必须为空。持久化决策保持原来的扁平格式，旧输出可读取；运行时仍独立验证全部条件。
+- 计划 JSON 建议按数据参数写入，减少额外转义层。预期成功的可识别内联 Node 检查在执行前进行纯语法预检，支持本机 Node 的可擦除类型语法；预检不执行生成代码，不是业务验收证据。坏语法计划留存诊断并回到 Controller，不发布验收结果或可复用计划；之后仍须实际执行所有业务检查。真实产品失败继续保留并受原有历史冲突规则约束。
+
+### 原生权限回归
+
+新增 `scripts/isolation-native-smoke.ts`。**6/6 PASS**：授权子目录写入、子目录凭据拒绝、临时工作区之外控制文件的读写拒绝、显式禁区拒绝、只读角色及其 scratch 写入边界、显式只读子目录保护。修复前已实际复现授权子目录 EPERM；最终版本通过全部正反例。
+
+### 分阶段真实后端任务
+
+| CLI 后端 | 场景 | 实际角色调用 | 任务结果 | 额外原生独立检查 |
+| --- | --- | ---: | --- | --- |
+| Codex | 新建函数库 | 6 | SUCCESS | PASS |
+| Claude | 新建函数库 | 5 | SUCCESS | PASS |
+| Codex | 已有项目修复 | 6 | SUCCESS | PASS |
+| Claude | 已有项目修复 | 4 | SUCCESS | PASS |
+
+独立检查实际导入交付的 `sum(values)`，断言正负数、空数组和输入不变；修复场景额外确认原始 index.mjs / keep.txt 未改、交付 keep.txt 字节不变，实际补丁应用通过。全部停止已确认。各轮保留实际源码版本和失败记录；较早的超时、无效引用、计划格式/语法错误、字段错配没有改写成成功。
+
+Codex CLI 0.163.0；Claude CLI 2.1.316，通过用户授权的既有自定义 API 配置运行，明确请求 `claude-sonnet-4-6`。服务内部模型路由身份未核实。Claude 新建及两个后端的最终定向修复测试使用每任务 1200 秒、Controller 180 秒、Executor 600 秒、Verifier/Coverage 300 秒。Codex 新建轮使用 900 秒总预算和原默认角色时限。生产默认角色时限保持 90/600/180 秒；测试中的放宽显式记录在 report.parameters / run.limits，不能据此宣称默认时限全部场景必成或获得性能收益。
+
+原生脚本支持 `--case new|repair|both` 及 `--controller-seconds`、`--executor-seconds`、`--verifier-seconds`，用于定向复现并记录测试参数。认证通过既有 CLI 认证或调用进程环境配置，仓库不包含凭据。
+
+仍未全量复核：真实 HTTP/浏览器产品链路、全部原生会话恢复/切换组合和完整历史发布集。这些少量真实任务及严格拒绝路径，不构成通用自主成功率、任意测试预言机、Token/金额收益或正式稳定版结论。
