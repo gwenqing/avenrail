@@ -1,4 +1,5 @@
-import {followUpSchema,validateFollowUpDecision,scheduleFollowUp,consumeFollowUp} from './follow-up.js';
+import {decisionSchema as schema,decisionOutputSchema} from './decision-schema.js';
+import {validateFollowUpDecision,scheduleFollowUp,consumeFollowUp} from './follow-up.js';
 import {reusePlanSchema,planEnvironment} from './plan-reuse.js';
 import { executeVerification } from './verification.js';
 import { prepareDeliveryArtifacts } from './delivery.js';
@@ -8,7 +9,7 @@ import { buildDecisionContext } from './decision-context.js';
 import { createRunStore } from './run-store.js';
 import { fileURLToPath } from 'node:url';
 import { planSchema as basePlanSchema } from './verification-tools.js';
-import { requirementSchema, mergeContract, validateContract, acceptancePlanSchema, bindPlanSchema, bindCoverageSchema, bindDecisionSchema } from './acceptance.js';
+import { mergeContract, validateContract, acceptancePlanSchema, bindPlanSchema, bindCoverageSchema } from './acceptance.js';
 const planSchema = reusePlanSchema(acceptancePlanSchema(basePlanSchema));
 import { coverageSchema, coverageGate, finalizationBinding } from './coverage.js';
 import { commandRunner, type CommandRunner } from './command-runner.js';
@@ -22,10 +23,6 @@ import { atomic } from './run.js';
 export const productRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const loadedProductFiles = await manifest(path.join(productRoot, 'src'));
 const loadedProductSources = new Map(await Promise.all(Object.keys(loadedProductFiles).map(async (file) => [file, await fs.readFile(path.join(productRoot, 'src', file))] as const)));
-const string = { type: 'string' }, strings = { type: 'array', items: string };
-const schema: any = { type: 'object', additionalProperties: false, required: ['basedOnRevision', 'reason', 'evidenceRefs', 'expectedObservation', 'kind', 'request', 'candidateId', 'verificationId', 'session', 'taskView'], properties: { taskView: { anyOf: [{ type: 'null' }, { type: 'object', additionalProperties: false, required: ['requirements', 'preserve', 'unknowns', 'nextWork'], properties: { requirements: { type: 'array', items: requirementSchema }, preserve: strings, unknowns: strings, nextWork: strings } }] }, basedOnRevision: { type: 'integer' }, reason: string, evidenceRefs: strings, expectedObservation: string, session: { enum: ['reuse', 'fresh'] }, kind: { enum: ['inspect', 'delegate', 'verify', 'finalize', 'ask', 'stop'] }, request: string, candidateId: string, verificationId: string } };
-schema.required.push('onSuccess','reuseVerificationId');
-Object.assign(schema.properties,{onSuccess:followUpSchema,reuseVerificationId:{type:'string'}});
 export function validateDecision(d: any, revision: number) {
     if (!d || d.basedOnRevision !== revision || !['inspect', 'delegate', 'verify', 'finalize', 'ask', 'stop'].includes(d.kind) || typeof d.request !== 'string' || typeof d.reason !== 'string' || !Array.isArray(d.evidenceRefs))
         throw Error('Invalid/stale Controller decision');
@@ -112,7 +109,8 @@ export async function runNext(input: {
                 if (state.controllerCalls > state.limits.decisions)
                     throw Error('Controller call budget exhausted');
             }
-            const generationSchema=role.startsWith('controller')?bindDecisionSchema(outputSchema,state.originalRequest,(state.acceptanceContract?.requirements??state.taskView?.requirements??[]).map((r:any)=>r.sourceQuote)):outputSchema;
+            const generationSchema=role.startsWith('controller')?decisionOutputSchema({original:state.originalRequest,revision:state.revision,candidateId:state.candidateId,verificationId:state.verificationId,canFinalize:state.verification?.status==='PASS'&&Boolean(state.verificationId)&&state.verification?.candidateId===state.candidateId&&state.verification?.contractDigest===state.acceptanceContract?.digest,previousQuotes:(state.acceptanceContract?.requirements??state.taskView?.requirements??[]).map((r:any)=>r.sourceQuote),reusableIds:state.planRecords.filter((r:any)=>r.reusable&&r.contractDigest===state.acceptanceContract?.digest&&r.environment===state.planEnvironment).map((r:any)=>r.verificationId)}):outputSchema;
+            if(role.startsWith('controller'))prompt='DECISION TRANSPORT: Put kind, request, candidateId, verificationId, onSuccess and reuseVerificationId inside the action object. Keep taskView and the other metadata at the root. Select a schema action variant. Finalize uses verificationId; reuseVerificationId is empty for finalize and is only for explicitly selecting a check definition during verification.\n'+prompt;
             const prepared = await prepareRoleCall({ root, work, project, index: state.calls.length + 1, role, prompt, sandbox, outputSchema:generationSchema, threadId, planSchema: state.acceptanceContract ? bindPlanSchema(planSchema, state.acceptanceContract) : planSchema, deadline: state.deadline, roleSeconds: state.limits.roleSeconds, signal: abort.signal, metrics });
             const { dir } = prepared;
             span.inputBytes = Buffer.byteLength(prepared.request.prompt, 'utf8');

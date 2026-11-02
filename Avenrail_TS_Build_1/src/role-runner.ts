@@ -1,4 +1,5 @@
 import {codexOutput} from './executors/output.js';
+import {unwrapDecisionOutput} from './decision-schema.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { atomic } from './run.js';
@@ -70,5 +71,5 @@ export async function readRoleOutput(prepared: PreparedRole, normalizedMessage?:
         await fs.writeFile(path.join(dir, 'plan-artifact.json'), plan, { flag: 'wx' });
         return plan;
     }
-    return finalMessage;
+    return role.startsWith('controller')?unwrapDecisionOutput(finalMessage):finalMessage;
 }
