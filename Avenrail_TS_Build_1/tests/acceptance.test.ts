@@ -195,3 +195,9 @@ test('noncontiguous check quote reports the exact check and repair guidance with
  input.plan.checks[0].sourceQuote='正确密码登录成功';
  assert.equal(validatePlan(input.plan,input.contract,input.original),input.report.planDigest);
 });
+
+test('invalid plan metadata identifies every malformed field and remains rejected',()=>{
+ const input=fixture();const check=input.plan.checks[0];check.sourceRefs=[];check.timeoutMs=0;(check as any).assertion=null;
+ assert.throws(()=>validatePlan(input.plan,input.contract,input.original),/check-valid; repair fields: sourceRefs.*timeoutMs.*assertion/);
+ for(const refs of [[],[''],['login.mjs','login.mjs']]){const bad=fixture();bad.plan.checks[0].sourceRefs=refs;assert.throws(()=>validatePlan(bad.plan,bad.contract,bad.original),/sourceRefs/);}
+});

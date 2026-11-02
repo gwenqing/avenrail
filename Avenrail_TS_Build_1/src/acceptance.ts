@@ -62,6 +62,7 @@ export function acceptancePlanSchema(base:any) {
  schema.required.push('contractDigest');
  schema.properties.contractDigest = {type:'string'};
  const check = schema.properties.checks.items;
+ check.properties.sourceRefs={type:'array',minItems:1,uniqueItems:true,items:{type:'string',minLength:1}};
  check.required.push('requirementIds','evidenceKind','assertion');
  Object.assign(check.properties, {
   requirementIds:{type:'array',items:{type:'string'}}, evidenceKind:{enum:kinds},
@@ -125,13 +126,18 @@ export function validatePlan(plan:any, contract:AcceptanceContract, original:str
  for (const c of plan.checks) {
   if(record(c)&&text(c.sourceQuote)&&!original.includes(c.sourceQuote))
    throw Error('Unmatched check sourceQuote: '+String(c.id)+'; received '+JSON.stringify(c.sourceQuote)+'. Quote one contiguous exact substring of the original request; do not concatenate fragments across omitted clauses. A grouped check may quote one relevant original clause; requirementIds carry its full coverage.');
-  if (!record(c) || !text(c.id) || checks.has(c.id) || !ids(c.requirementIds) || !kinds.includes(c.evidenceKind) ||
-      typeof c.required !== 'boolean' || !['command','http','browser','semantic'].includes(c.method) ||
-      !ids(c.sourceRefs) || !text(c.sourceQuote) || !original.includes(c.sourceQuote) ||
-      !Number.isFinite(c.timeoutMs) || c.timeoutMs <= 0 || !record(c.assertion) ||
-      !text(c.assertion.subject) || !text(c.assertion.exercise) || !text(c.assertion.expected)) {
-   throw Error('Invalid verification evidence specification: '+String(c?.id));
-  }
+  if(!record(c))throw Error('Invalid verification evidence specification: check must be an object');
+  const invalid=Object.entries({
+   'id (nonempty and unique)':text(c.id)&&!checks.has(c.id),
+   'requirementIds (nonempty unique registered IDs)':ids(c.requirementIds),
+   'evidenceKind':kinds.includes(c.evidenceKind),'required (boolean)':typeof c.required==='boolean',
+   'method':['command','http','browser','semantic'].includes(c.method),
+   'sourceRefs (nonempty unique source path strings)':ids(c.sourceRefs),
+   'sourceQuote (exact original substring)':text(c.sourceQuote)&&original.includes(c.sourceQuote),
+   'timeoutMs (positive finite number)':Number.isFinite(c.timeoutMs)&&c.timeoutMs>0,
+   'assertion (nonempty subject/exercise/expected)':record(c.assertion)&&text(c.assertion.subject)&&text(c.assertion.exercise)&&text(c.assertion.expected),
+  }).filter(([,valid])=>!valid).map(([field])=>field);
+  if(invalid.length)throw Error('Invalid verification evidence specification: '+String(c.id)+'; repair fields: '+invalid.join(', ')+'. Preserve all original business assertions.');
   checks.add(c.id);
   if ((c.evidenceKind === 'semantic') !== (c.method === 'semantic')) throw Error('Evidence kind/method mismatch: '+c.id);
   if (c.evidenceKind === 'artifact' && c.method !== 'command') throw Error('Artifact evidence requires an actual command: '+c.id);
