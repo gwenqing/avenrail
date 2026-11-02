@@ -1,3 +1,4 @@
+import {codexOutput} from './executors/output.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { atomic } from './run.js';
@@ -60,11 +61,10 @@ export async function collectRoleDraft(prepared: PreparedRole, r: any, candidate
         catch { }
     }
 }
-export async function readRoleOutput(prepared: PreparedRole) {
+export async function readRoleOutput(prepared: PreparedRole, normalizedMessage?: string) {
     const { role, scratch, dir } = prepared;
-    const raw = await fs.readFile(path.join(dir, 'stdout.jsonl'), 'utf8');
-    const messages = raw.trim().split('\n').map(l => JSON.parse(l)).filter(e => e.type === 'item.completed' && e.item?.type === 'agent_message');
-    const finalMessage = messages.at(-1)?.item.text ?? '';
+    // Optional fallback preserves the existing internal helper API; new backends supply normalized output.
+    const finalMessage = normalizedMessage ?? codexOutput(await fs.readFile(path.join(dir, 'stdout.jsonl'), 'utf8'));
     if (role === 'verifier') {
         const plan = await readPlanArtifact(scratch, JSON.parse(finalMessage));
         await fs.writeFile(path.join(dir, 'plan-artifact.json'), plan, { flag: 'wx' });

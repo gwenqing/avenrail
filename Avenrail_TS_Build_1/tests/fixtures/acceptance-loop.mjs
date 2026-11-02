@@ -20,15 +20,17 @@ async function manifest(root){
 const atomic=async(file,value)=>{await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,JSON.stringify(value));};
 async function scenario(name){
  const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-loop-')),workspaces=[];
- const originalRepo=name==='existing-repo'?path.join(root,'original'):undefined;
+ const originalRepo=['existing-repo','claude-existing-repo'].includes(name)?path.join(root,'original'):undefined;
  if(originalRepo){await fs.mkdir(originalRepo);await fs.writeFile(path.join(originalRepo,'app.mjs'),'console.log(1);\n');await fs.writeFile(path.join(originalRepo,'untouched.txt'),'keep\n');}
  const originalFiles=originalRepo?await manifest(originalRepo):null;
- const design=name==='design',omission=name==='omission';
+ const automatic=name.startsWith('auto-')||name.startsWith('reuse-')||name.startsWith('claude-');
+ const reuse=name.startsWith('reuse-')||name==='claude-repair';
+ const design=name==='design'||name==='auto-design',omission=name==='omission'||name==='auto-omission';
  const original=design?'Only write a design document.':omission?'Return 2. Preserve input.':'Return 2.';
  const requirements=[{id:'R1',text:design?'Only write a design document.':'Return 2.',sourceQuote:design?original:'Return 2.',evidenceKind:design?'semantic':'behavior'}];
  if(omission)requirements.push({id:'R2',text:'Preserve input.',sourceQuote:'Preserve input.',evidenceKind:'behavior'});
  const steps=name==='no-contract'?['delegate','stop']:name==='stale'?['delegate','verify','verify','finalize','stop']:name==='downgrade'?['delegate','verify','delegate','stop']:['delegate','verify','finalize','stop'];
- let index=0,verifiers=0,executors=0,state,leasesReleased=0;const roles=[],requestTrace=[];
+ let index=0,verifiers=0,executors=0,state,leasesReleased=0,commands=0;const roles=[],requestTrace=[];
  const initialListeners={sigint:process.listenerCount('SIGINT'),sigterm:process.listenerCount('SIGTERM')};
  const persist=async(file,value)=>{if(name==='metrics-write-error'&&path.basename(file)==='metrics.json')throw Error('Injected metrics write failure');if(name==='persistence-error'&&path.basename(file)==='run.json'&&value.calls?.some(c=>/executor$/.test(c.dir)))throw Error('Injected state persistence failure');return atomic(file,value);};
  const context=vm.createContext({process,console:{...console,log(){}},setTimeout,clearTimeout,AbortController,structuredClone,Buffer});
@@ -42,6 +44,7 @@ async function scenario(name){
    await fs.writeFile(path.join(request.cwd,'inside-canary'),'OK');input.onStop(true);
    return {exit:{code:0},stdout:'OUTSIDE_READ_AND_WRITE_DENIED',stderr:'',timedOut:false};
   }
+  commands++;
   const r=spawnSync(request.argv[0],request.argv.slice(1),{cwd:request.cwd,encoding:'utf8',timeout:5000});
   const stdoutFile=path.join(root,'command-'+Date.now()+'-'+Math.random()+'.log');await fs.writeFile(stdoutFile,r.stdout??'');
   input.onStop(true);return {argv:request.argv,stdoutFile,exit:{code:r.status},stdout:r.stdout,stderr:r.stderr,timedOut:Boolean(r.error)};
@@ -50,15 +53,22 @@ async function scenario(name){
   const role=path.basename(input.dir).replace(/^\d+-/,'');roles.push(role);requestTrace.push({role,promptBytes:Buffer.byteLength(input.prompt,'utf8'),sandbox:input.sandbox,scoped:input.scoped,loopback:input.loopback,threadId:input.threadId??null,hasSchema:Boolean(input.schema)});let response;
   if(role==='controller'){
    state=JSON.parse(input.prompt.slice(input.prompt.lastIndexOf('State:\n')+7));
-   const kind=steps[index++]??'stop';let taskView=null;
+   let kind=steps[index++]??'stop';
+   if(automatic && name!=='auto-disabled')kind=index===1?'delegate':reuse&&index===2?'delegate':'stop';
+   let taskView=null;
    if(index===1&&name!=='no-contract')taskView={requirements,preserve:[],unknowns:[],nextWork:[]};
    if(name==='downgrade'&&index===3)taskView={requirements:requirements.map(r=>({...r,evidenceKind:'semantic'})),preserve:[],unknowns:[],nextWork:[]};
-   response={basedOnRevision:state.revision,reason:'Deterministic integration fixture',evidenceRefs:[],expectedObservation:'',kind,request:'Fixture action',candidateId:state.candidateId,verificationId:state.verificationId,session:'fresh',taskView};
+   response={basedOnRevision:state.revision,reason:'Deterministic integration fixture',evidenceRefs:[],expectedObservation:'',kind,request:'Fixture action',candidateId:state.candidateId,verificationId:state.verificationId,session:'fresh',taskView,onSuccess:automatic?(kind==='delegate'?'verify-and-finalize':kind==='verify'?'finalize':'return'):'return',reuseVerificationId:reuse&&index===2?(state.reusablePlans[0]?.verificationId??'missing'):''};
+   if(name==='reuse-tampered'&&index===2){const runRoot=path.resolve(input.dir,'../..');await fs.appendFile(path.join(runRoot,'verifications',response.reuseVerificationId,'plan.json'),' ');}
+   if(name==='auto-forged')response.origin='controller-authorized-follow-up';
   }else if(role==='executor'){
-   executors++;await fs.writeFile(path.join(input.work,'project',design?'DESIGN.md':'app.mjs'),design?'Interface: local function. Tradeoff: minimal scope.\n':'console.log(2);\n');response='Fixture artifact written';
+   executors++;await fs.writeFile(path.join(input.work,'project',design?'DESIGN.md':'app.mjs'),design?'Interface: local function. Tradeoff: minimal scope.\n':reuse&&executors===1||name==='auto-fail'?'console.log(3);\n':'console.log(2);\n');
+   if(name==='reuse-guard'&&executors===2)await fs.writeFile(path.join(input.work,'project','package.json'),'{}');
+   response='Fixture artifact written';
   }else if(role==='verifier'){
    verifiers++;
-   const plan={contractDigest:name==='stale'&&verifiers===2?'stale-contract':state.acceptanceContract.digest,coverage:'Fixture coverage',checks:requirements.map(r=>({
+   const persisted=JSON.parse(await fs.readFile(path.join(path.resolve(input.dir,'../..'),'run.json'),'utf8'));state.acceptanceContract=persisted.acceptanceContract;
+   const plan={contractDigest:name==='stale'&&verifiers===2?'stale-contract':state.acceptanceContract.digest,coverage:'Fixture coverage',reuseGuards:[],checks:requirements.map(r=>({
     id:'check-'+r.id,requirement:r.text,sourceRefs:[design?'DESIGN.md':'app.mjs'],sourceQuote:r.sourceQuote,required:true,
     requirementIds:[r.id],evidenceKind:r.evidenceKind,assertion:{subject:design?'DESIGN.md':'app.mjs',exercise:design?'Read design':'Run program',expected:r.text},
     method:design?'semantic':'command',argv:design?[]:[process.execPath,'app.mjs'],expectedExit:0,expectedStdout:name==='downgrade'?'NOT_PRESENT':'2',timeoutMs:5000,service:null,steps:[]
@@ -73,8 +83,8 @@ async function scenario(name){
    }))};
   }else throw Error('Unexpected fixture role: '+role);
   await fs.writeFile(path.join(input.dir,'stdout.jsonl'),JSON.stringify({type:'item.completed',item:{type:'agent_message',text:typeof response==='string'?response:JSON.stringify(response)}})+'\n');
-  if(role==='executor'&&name==='stop-unconfirmed')return {work:input.work,status:'STOP_UNCONFIRMED',stopConfirmed:false,threadId:'fixture-thread'};
-  if(role==='executor'&&name==='partial-artifact')return {work:input.work,status:'BLOCKED',stopConfirmed:true,threadId:'fixture-thread',failure:{category:'FIXTURE_INTERRUPTION'}};
+  if(role==='executor'&&(name==='stop-unconfirmed'||name==='auto-stop-unconfirmed'))return {work:input.work,status:'STOP_UNCONFIRMED',stopConfirmed:false,threadId:'fixture-thread'};
+  if(role==='executor'&&(name==='partial-artifact'||name==='auto-partial'))return {work:input.work,status:'BLOCKED',stopConfirmed:true,threadId:'fixture-thread',failure:{category:'FIXTURE_INTERRUPTION'}};
   return {work:input.work,status:'GENERATED',stopConfirmed:true,threadId:'fixture-thread'};
  }
  const stubs={
@@ -83,6 +93,7 @@ async function scenario(name){
   './verification-tools.js':{planSchema:{required:['checks'],properties:{checks:{items:{required:['id'],properties:{id:{type:'string'}}}}}},webCheck:async()=>{throw Error('Unexpected web fixture');}},
   './command-runner.js':{commandRunner},
   './project.js':{digest:hash,fileManifest:manifest,projectFacts:async project=>({files:await manifest(project)}),sameFiles:(a,b)=>JSON.stringify(a)===JSON.stringify(b),copyInput:async(from,to)=>{await fs.cp(from,to,{recursive:true});return {source:from,head:null,gitStatus:null,metadataStatus:'NO_GIT',omissions:[],files:await manifest(to)};},writePatch:async(work,destination,run)=>{const result=await run({argv:['git','diff','--no-index','--binary','--','baseline','project'],cwd:work,timeoutMs:5000});if(![0,1].includes(result.exit.code))throw Error(result.stderr);await fs.writeFile(destination,result.stdout);return {bytes:Buffer.byteLength(result.stdout),sha256:hash(result.stdout),rawRef:result.stdoutFile,apply:'git apply -p2 change.patch'};},observeInput:async root=>({files:await manifest(root),head:null,gitStatus:null,metadataStatus:'NO_GIT'})},
+  './executors/backend.js':{getBackend:id=>({id,execute:async input=>{const r=await execute(input);r.backend=id;const stream=await fs.readFile(path.join(input.dir,'stdout.jsonl'),'utf8');r.outputMessage=JSON.parse(stream.trim()).item.text;return r;}})},
   './executors/codex.js':{execute,codexPath:process.execPath},'./process.js':{monitorOwned:()=>{}},
   './workspace.js':{acquireLease:async()=>({release:async()=>{leasesReleased++;}}),assertControlLocation:async()=>{}},'./run.js':{atomic:persist}
  };
@@ -93,7 +104,7 @@ async function scenario(name){
   if(id==='node:perf_hooks') stubs[id]=await import(id);
   if(stubs[id]){const values=stubs[id];module=new vm.SyntheticModule(Object.keys(values),function(){for(const [key,value] of Object.entries(values))this.setExport(key,value);},{context});}
   else{
-   const allowed=['acceptance','coverage','role-runner','verification','delivery','runtime-metrics','decision-context','run-store'];
+   const allowed=['acceptance','coverage','role-runner','verification','delivery','runtime-metrics','decision-context','run-store','follow-up','plan-reuse','executors/types','executors/output'];
    const name=id==='entry'?'next':allowed.find(name=>id==='./'+name+'.js');
    if(!name)throw Error('Unexpected module: '+id);
    const file=path.join(src,name+'.ts');const source=await fs.readFile(file,'utf8');
@@ -104,10 +115,10 @@ async function scenario(name){
  }
  try{
   const entry=await load('entry');await entry.link(id=>load(id));await entry.evaluate();
-  const result=await entry.namespace.runNext({prompt:original,repo:originalRepo,maxSeconds:60,dataDir:path.join(root,'data')});
+  const result=await entry.namespace.runNext({prompt:original,repo:originalRepo,maxSeconds:60,maxDecisions:name==='auto-budget'?1:24,followUps:name!=='auto-disabled',executor:name.startsWith('claude-')?'claude':'codex',dataDir:path.join(root,'data')});
   const saved=JSON.parse(await fs.readFile(path.join(result.root,'run.json'),'utf8'));
   const metrics=await fs.readFile(path.join(result.root,'metrics.json'),'utf8').then(JSON.parse).catch(()=>null);
-  return {status:result.status,savedStatus:saved.status,executors,contractDigest:saved.acceptanceContract?.digest,
+  return {status:result.status,savedStatus:saved.status,executors,verifiers,commands,executorBackend:saved.executorBackend,executorSession:saved.executorSession,planRecords:saved.planRecords,contractDigest:saved.acceptanceContract?.digest,
    originalUnchanged:originalRepo?JSON.stringify(originalFiles)===JSON.stringify(await manifest(originalRepo)):null,
    patchExists:result.delivery&&originalRepo?await fs.stat(path.join(result.delivery,'change.patch')).then(s=>s.size>0,()=>false):false,
    metricsWarning:saved.metricsWarning??null,roles,requestTrace,metrics,stopConfirmed:result.stopConfirmed,leasesReleased,partial:result.partial??null,
@@ -119,6 +130,6 @@ async function scenario(name){
  }catch(error){if(name!=='persistence-error')throw error;return {thrown:String(error),roles,leasesReleased,listenerDelta:{sigint:process.listenerCount('SIGINT')-initialListeners.sigint,sigterm:process.listenerCount('SIGTERM')-initialListeners.sigterm}};
  }finally{await fs.rm(root,{recursive:true,force:true});for(const workspace of workspaces)await fs.rm(workspace,{recursive:true,force:true});}
 }
-const names=['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
+const names=['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--completion')?['auto-happy','auto-design','auto-omission','auto-fail','auto-stop-unconfirmed','auto-partial','auto-budget','auto-disabled','reuse-repair','reuse-guard','reuse-tampered','claude-loop','claude-repair','claude-existing-repo']:[]),...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
 const result={};for(const name of names)result[name]=await scenario(name);
 console.log(JSON.stringify(result));

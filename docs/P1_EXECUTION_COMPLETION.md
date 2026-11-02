@@ -1,0 +1,89 @@
+# P1 后续实现：条件衔接、检查计划复用、第二模型执行器
+
+基线：PR #2 / `9a528dc32334c39755547f5e8a251bc3038b5f31`。本增量不合并 main，不更改 P0 的 `acceptance.ts` / `coverage.ts`。不是新的业务 profile、Agent 岗位或工作流平台。
+
+## 已实现
+
+### Controller 授权的条件衔接
+
+Decision 增加 `onSuccess` 和 `reuseVerificationId`。`delegate` 可以选择 `return`、`verify`、`verify-and-finalize`；`verify` 可以选择 `return`、`finalize`；其他动作只允许 `return`。兼容旧决策省略字段，默认返回 Controller。
+
+运行时只在源动作成功、写者已停止、候选及契约仍一致、预算尚未耗尽时消费一次性 ticket。进入 finalize 还必须有当前绑定的 PASS。实际文件清单摘要会重新核验。自动动作有独立 revision，消耗同一个动作总预算，写入 decisions/actions，并标注 `controller-authorized-follow-up` 与原 Controller revision。模型不能伪造该 provenance。停止、失败、证据不足都会返回 Controller 或按既有安全规则停止；不会自动重试执行工作段。
+
+所有实际检查、语义检查、独立覆盖审查和交付 Gate 仍然运行。`--no-follow-ups` 可关闭自动衔接。重启后的 pending ticket 丢弃并留痕，必须重新由 Controller 决策，不自动重放未知副作用。
+
+### 复用计划，不复用 PASS
+
+Controller 显式选择本运行 `reusablePlans` 中的 verification ID。原计划文件字节、原计划/候选绑定、需求契约、产品源码版本、Node 路径/版本、模型后端及隔离实现身份都需匹配。
+
+默认保护包配置、依赖锁文件和测试文件；Verifier 可用 `reuseGuards` 指定额外稳定文件。新增、删除、修改保护文件，入口消失、检查引用本运行旧工作区的绝对路径，计划遭改写、符号链接逃逸，契约或运行环境变化都会拒绝复用。错误返回 Controller，不偷偷取旧 PASS，也不静默扩大权限。
+
+允许实现文件变化，因此修复后的候选可以复用同一检查定义。每次仍在新的验证副本中完整执行命令/HTTP/浏览器/语义检查，生成新 verification ID，重新绑定所有观察。最终覆盖审查保持独立。`planReuse` 记录来源，原失败保留。
+
+这些校验不等于任意接口语义证明：Controller 仍须判断接口假设是否有效，生成检查仍可能不充分。元数据或文件摘要不能证明测试本身正确。已知或疑似检查器错误应生成新计划，不应复用。
+
+### Claude 模型执行器及独立工具隔离边界
+
+新增后端接口、统一结果解析与 backend-scoped session；默认仍为 Codex。Claude CLI 是第二个实际实现，不是假装兼容 Codex JSONL。各角色读取归一化输出，保留原始 native 日志。切换后端建立新会话，清空旧验证资格，不重置 deadline、调用历史、候选或失败记录。
+
+Claude 使用 print/stream-json 和 json-schema（必要时）、明确 resume ID；必须有严格成功 terminal，进程退出和工具进程停止均确认，才接受一次 GENERATED。GENERATED 不是任务 SUCCESS。缺少必要 CLI 能力直接 BLOCKED，不回退到放宽权限的命令。
+
+**没有让第二个 CLI 获得宿主全权限工具。** 内置工具通过 `--tools ""` 禁用，`--strict-mcp-config` 仅配置本次 Avenrail MCP；setting sources 置空、slash commands 禁用、restricted 模式开启，权限使用 dontAsk，仅允许 `mcp__avenrail__run`。该唯一工具通过认证的本地 HTTP MCP broker 进入 Avenrail 命令隔离。Broker 验证 origin/host/token、相对工作目录、参数和时限，串行执行；重复请求 ID 不重复产生副作用，异常停止不能由 stdout 伪造。
+
+只读角色只能写授权 scratch，工具命令不继承模型凭据环境，临时 MCP 凭据文件明确禁止工具读取并在结束后删除。模型 CLI 本身使用其原生认证。管理员 managed hooks/策略与 CLI 宿主是受信任前提，不宣称抵御恶意 CLI 或强多租户攻击。
+
+**模型后端已可选，但工具隔离仍使用现有 `codex sandbox`。** `isolation.ts` 把该依赖与 Agent 协议分开；本次并未新增另一种 OS 沙箱。因此 Claude 路径仍需可用的 Codex sandbox 可执行文件，不是“机器完全不需要安装 Codex”。默认 Codex 的原生命令参数和权限行为有逐项等价回归。
+
+## 使用
+
+```sh
+cd Avenrail_TS_Build_1
+npm ci
+npm run build
+npm test
+export AVENRAIL_CODEX_PATH="$(command -v codex)"
+export AVENRAIL_CLAUDE_PATH="$(command -v claude)"
+# 分别完成各 CLI 原生登录；不要向仓库复制凭据。
+npm run dev -- run --executor codex --prompt '你的需求'
+npm run dev -- run --executor claude --prompt '你的需求'
+npm run dev -- run --executor codex --no-follow-ups --prompt '你的需求'
+# 不指定 --executor 时 resume 保留原后端；显式切换清空跨后端会话及旧验证资格。
+npm run dev -- resume next-RUN_ID --executor claude
+```
+
+`doctor` 仍是原有 Codex 环境探测，不伪称验证了 Claude。Claude CLI 必须支持 `--restricted` 等本实现使用的选项；运行前探测 help，缺少能力即拒绝。
+
+本轮没有改动依赖或锁文件，HTTP MCP broker 使用 Node 内置模块。
+
+## 已执行验证与未验证项
+
+本次环境 Linux / Node v22.16.0 / TypeScript 5.8.3，网络无法下载锁定依赖。定向测试实际 **90/90 PASS**：49 个核心协议/计划/解析/隔离参数测试；11 个 broker/适配器测试；1 个主循环父测试及 29 个子断言。没有跳过、取消或失败。新模块及这些测试严格类型检查通过。
+
+主循环共运行 26 个场景，包括此前 P0/P1 反例；模型、原生沙箱及部分进程边界是明确替身，文件、Node 命令和 Git diff/apply 实际执行。Claude 适配器使用真实子进程、HTTP MCP 请求、文件写入、取消和进程清理，但 CLI 是明确的协议 fixture，不是真实 Claude 模型，测试工具 runner 不提供 native sandbox。不得将其计入自主任务成功率或原生权限验收。
+
+固定正常场景从 6 次角色调用减少为 4 次（Controller、Executor、Verifier、Coverage），命令检查数和交付源码摘要相同；仅设计仍有语义调用。修复场景两次真实执行检查，第一次 FAIL、第二次 PASS，但计划生成只有一次。这是确定性接线结果，不是实际模型延迟、Token 或金额收益。
+
+首轮适配器测试出现“会话切换被拒绝但诊断分类缺失”的失败，修正解析器错误分类后全部回归通过，未放宽成功判据。
+
+尚未执行：锁定依赖的完整 npm build/test，真实 Codex/Claude 模型任务，受支持 macOS 原生隔离、真实 HTTP/浏览器验收、原生会话恢复/切换和完整历史发布集。PR 保持 Draft。
+
+### 原生复核入口
+
+在支持原生隔离并完成两个 CLI 登录的环境，阅读脚本后显式运行：
+
+```sh
+node --import tsx scripts/p1-native-smoke.ts --run-native --executor both
+```
+
+该脚本真实消耗模型用量：对两个模型后端分别执行新库开发、现有仓库修复，并使用隔离命令独立检查实际行为，保存所有失败和原始运行。不是全量能力基准，也不替代浏览器/取消/恢复的 native 验证。金额未知仍为 UNKNOWN。
+
+## 技术依据
+
+接口依据官方文档核对；使用者仍须以本机 CLI capability 与实际 native smoke 为准。
+
+- https://code.claude.com/docs/en/cli-reference
+- https://code.claude.com/docs/en/mcp
+- https://code.claude.com/docs/en/settings-reference
+- https://modelcontextprotocol.io/specification/2025-03-26/basic/transports
+
+序列化状态仍不是 WAL；本次不承诺恰好执行一次或任意崩溃自动恢复。需求初始遗漏/误分类、检查器语义错误仍是 P0 文档列出的剩余边界。
