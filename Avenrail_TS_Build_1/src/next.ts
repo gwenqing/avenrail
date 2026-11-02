@@ -269,6 +269,7 @@ export async function runNext(input: {
             if (!d) {
             const facts = await metrics.measure('phase', 'project-facts', async () => projectFacts(project));
             const factsRef = path.join(root, 'context-facts', String(state.revision) + '.json');
+            await fs.mkdir(path.dirname(factsRef), { recursive: true });
             await atomic(factsRef, facts);
             const context = JSON.stringify({...buildDecisionContext(state, facts, factsRef), executorBackend:state.executorBackend ?? 'codex', reusablePlans:state.planRecords.filter((p:any)=>p.reusable && p.contractDigest===state.acceptanceContract?.digest && p.environment===state.planEnvironment).map((p:any)=>({verificationId:p.verificationId,candidateId:p.candidateId,guards:Object.keys(p.guardFiles)}))});
             metrics.data.contexts.push({ revision: state.revision, bytes: Buffer.byteLength(context, 'utf8'), fullFactsBytes: Buffer.byteLength(JSON.stringify(facts), 'utf8'), historyCount: state.history.length });
@@ -300,6 +301,7 @@ export async function runNext(input: {
                     }
                     const contract = mergeContract(state.acceptanceContract, view.requirements, prompt);
                     if (contract.digest !== state.acceptanceContract?.digest) {
+                        await fs.mkdir(path.join(root, 'acceptance'), { recursive: true });
                         await atomic(path.join(root, 'acceptance', contract.digest + '.json'), contract);
                         store.publishContract(contract);
                     }
