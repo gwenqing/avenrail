@@ -17,7 +17,7 @@ async function manifest(root){
  }}
  await walk(root);return files;
 }
-const atomic=async(file,value)=>{await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,JSON.stringify(value));};
+const atomic=async(file,value)=>{await fs.writeFile(file+'.tmp',JSON.stringify(value));await fs.rename(file+'.tmp',file);};
 async function scenario(name){
  const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-loop-')),workspaces=[];
  const originalRepo=name==='existing-repo'?path.join(root,'original'):undefined;
