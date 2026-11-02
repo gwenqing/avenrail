@@ -20,12 +20,17 @@ async function manifest(root){
 const atomic=async(file,value)=>{await fs.writeFile(file+'.tmp',JSON.stringify(value));await fs.rename(file+'.tmp',file);};
 async function scenario(name){
  const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-loop-')),workspaces=[];
+ const originalRepo=name==='existing-repo'?path.join(root,'original'):undefined;
+ if(originalRepo){await fs.mkdir(originalRepo);await fs.writeFile(path.join(originalRepo,'app.mjs'),'console.log(1);\n');await fs.writeFile(path.join(originalRepo,'untouched.txt'),'keep\n');}
+ const originalFiles=originalRepo?await manifest(originalRepo):null;
  const design=name==='design',omission=name==='omission';
  const original=design?'Only write a design document.':omission?'Return 2. Preserve input.':'Return 2.';
  const requirements=[{id:'R1',text:design?'Only write a design document.':'Return 2.',sourceQuote:design?original:'Return 2.',evidenceKind:design?'semantic':'behavior'}];
  if(omission)requirements.push({id:'R2',text:'Preserve input.',sourceQuote:'Preserve input.',evidenceKind:'behavior'});
  const steps=name==='no-contract'?['delegate','stop']:name==='stale'?['delegate','verify','verify','finalize','stop']:name==='downgrade'?['delegate','verify','delegate','stop']:['delegate','verify','finalize','stop'];
- let index=0,verifiers=0,executors=0,state;
+ let index=0,verifiers=0,executors=0,state,leasesReleased=0;const roles=[],requestTrace=[];
+ const initialListeners={sigint:process.listenerCount('SIGINT'),sigterm:process.listenerCount('SIGTERM')};
+ const persist=async(file,value)=>{if(name==='metrics-write-error'&&path.basename(file)==='metrics.json')throw Error('Injected metrics write failure');if(name==='persistence-error'&&path.basename(file)==='run.json'&&value.calls?.some(c=>/executor$/.test(c.dir)))throw Error('Injected state persistence failure');return atomic(file,value);};
  const context=vm.createContext({process,console:{...console,log(){}},setTimeout,clearTimeout,AbortController,structuredClone,Buffer});
  const mappedFs={...fs,mkdtemp:async prefix=>{
   const dir=await fs.mkdtemp(prefix.startsWith('/private/tmp/avenrail-next-')?path.join(tmpdir(),'avenrail-loop-work-'):prefix);
@@ -38,10 +43,11 @@ async function scenario(name){
    return {exit:{code:0},stdout:'OUTSIDE_READ_AND_WRITE_DENIED',stderr:'',timedOut:false};
   }
   const r=spawnSync(request.argv[0],request.argv.slice(1),{cwd:request.cwd,encoding:'utf8',timeout:5000});
-  input.onStop(true);return {argv:request.argv,exit:{code:r.status},stdout:r.stdout,stderr:r.stderr,timedOut:Boolean(r.error)};
+  const stdoutFile=path.join(root,'command-'+Date.now()+'-'+Math.random()+'.log');await fs.writeFile(stdoutFile,r.stdout??'');
+  input.onStop(true);return {argv:request.argv,stdoutFile,exit:{code:r.status},stdout:r.stdout,stderr:r.stderr,timedOut:Boolean(r.error)};
  };
  async function execute(input){
-  const role=path.basename(input.dir).replace(/^\d+-/,'');let response;
+  const role=path.basename(input.dir).replace(/^\d+-/,'');roles.push(role);requestTrace.push({role,promptBytes:Buffer.byteLength(input.prompt,'utf8'),sandbox:input.sandbox,scoped:input.scoped,loopback:input.loopback,threadId:input.threadId??null,hasSchema:Boolean(input.schema)});let response;
   if(role==='controller'){
    state=JSON.parse(input.prompt.slice(input.prompt.lastIndexOf('State:\n')+7));
    const kind=steps[index++]??'stop';let taskView=null;
@@ -61,11 +67,14 @@ async function scenario(name){
   }else if(role==='semantic'){
    response={verdict:'PASS',evidencePaths:['DESIGN.md'],scope:'Fixture semantic judgment',limitations:'Stub, not a real model review'};
   }else if(role==='coverage'){
+   if(name==='source-changed')await fs.writeFile(path.join(workspaces[0],'project','app.mjs'),'console.log(3);\n');
    response={complete:true,unverified:[],conflicts:[],corrections:[],requirements:(omission?requirements.slice(0,1):requirements).map(r=>({
     requirementId:r.id,text:r.text,sourceQuote:r.sourceQuote,method:design?'semantic':'machine',checkIds:['check-'+r.id],evidencePaths:design?['DESIGN.md']:[],verdict:'PASS',limitation:''
    }))};
   }else throw Error('Unexpected fixture role: '+role);
   await fs.writeFile(path.join(input.dir,'stdout.jsonl'),JSON.stringify({type:'item.completed',item:{type:'agent_message',text:typeof response==='string'?response:JSON.stringify(response)}})+'\n');
+  if(role==='executor'&&name==='stop-unconfirmed')return {work:input.work,status:'STOP_UNCONFIRMED',stopConfirmed:false,threadId:'fixture-thread'};
+  if(role==='executor'&&name==='partial-artifact')return {work:input.work,status:'BLOCKED',stopConfirmed:true,threadId:'fixture-thread',failure:{category:'FIXTURE_INTERRUPTION'}};
   return {work:input.work,status:'GENERATED',stopConfirmed:true,threadId:'fixture-thread'};
  }
  const stubs={
@@ -73,17 +82,19 @@ async function scenario(name){
   './plan-artifact.js':{readPlanArtifact:async(scratch,response)=>fs.readFile(path.join(scratch,response.planFile),'utf8')},
   './verification-tools.js':{planSchema:{required:['checks'],properties:{checks:{items:{required:['id'],properties:{id:{type:'string'}}}}}},webCheck:async()=>{throw Error('Unexpected web fixture');}},
   './command-runner.js':{commandRunner},
-  './project.js':{digest:hash,fileManifest:manifest,projectFacts:async project=>({files:await manifest(project)}),sameFiles:(a,b)=>JSON.stringify(a)===JSON.stringify(b),copyInput:()=>{throw Error('Unexpected repo fixture');},writePatch:()=>{},observeInput:()=>{}},
+  './project.js':{digest:hash,fileManifest:manifest,projectFacts:async project=>({files:await manifest(project)}),sameFiles:(a,b)=>JSON.stringify(a)===JSON.stringify(b),copyInput:async(from,to)=>{await fs.cp(from,to,{recursive:true});return {source:from,head:null,gitStatus:null,metadataStatus:'NO_GIT',omissions:[],files:await manifest(to)};},writePatch:async(work,destination,run)=>{const result=await run({argv:['git','diff','--no-index','--binary','--','baseline','project'],cwd:work,timeoutMs:5000});if(![0,1].includes(result.exit.code))throw Error(result.stderr);await fs.writeFile(destination,result.stdout);return {bytes:Buffer.byteLength(result.stdout),sha256:hash(result.stdout),rawRef:result.stdoutFile,apply:'git apply -p2 change.patch'};},observeInput:async root=>({files:await manifest(root),head:null,gitStatus:null,metadataStatus:'NO_GIT'})},
   './executors/codex.js':{execute,codexPath:process.execPath},'./process.js':{monitorOwned:()=>{}},
-  './workspace.js':{acquireLease:async()=>({release:async()=>{}}),assertControlLocation:async()=>{}},'./run.js':{atomic}
+  './workspace.js':{acquireLease:async()=>({release:async()=>{leasesReleased++;}}),assertControlLocation:async()=>{}},'./run.js':{atomic:persist}
  };
  const modules=new Map();
  async function load(id){
   if(modules.has(id))return modules.get(id);
   let module;
+  if(id==='node:perf_hooks') stubs[id]=await import(id);
   if(stubs[id]){const values=stubs[id];module=new vm.SyntheticModule(Object.keys(values),function(){for(const [key,value] of Object.entries(values))this.setExport(key,value);},{context});}
   else{
-   const name=id==='entry'?'next':id==='./acceptance.js'?'acceptance':id==='./coverage.js'?'coverage':null;
+   const allowed=['acceptance','coverage','role-runner','verification','delivery','runtime-metrics','decision-context','run-store'];
+   const name=id==='entry'?'next':allowed.find(name=>id==='./'+name+'.js');
    if(!name)throw Error('Unexpected module: '+id);
    const file=path.join(src,name+'.ts');const source=await fs.readFile(file,'utf8');
    const output=nodeModule.stripTypeScriptTypes?nodeModule.stripTypeScriptTypes(source,{mode:'strip',sourceUrl:file}):(await import('esbuild')).transformSync(source,{loader:'ts',format:'esm',target:'es2022',sourcefile:file}).code;
@@ -93,12 +104,21 @@ async function scenario(name){
  }
  try{
   const entry=await load('entry');await entry.link(id=>load(id));await entry.evaluate();
-  const result=await entry.namespace.runNext({prompt:original,maxSeconds:60,dataDir:path.join(root,'data')});
+  const result=await entry.namespace.runNext({prompt:original,repo:originalRepo,maxSeconds:60,dataDir:path.join(root,'data')});
   const saved=JSON.parse(await fs.readFile(path.join(result.root,'run.json'),'utf8'));
+  const metrics=await fs.readFile(path.join(result.root,'metrics.json'),'utf8').then(JSON.parse).catch(()=>null);
   return {status:result.status,savedStatus:saved.status,executors,contractDigest:saved.acceptanceContract?.digest,
+   originalUnchanged:originalRepo?JSON.stringify(originalFiles)===JSON.stringify(await manifest(originalRepo)):null,
+   patchExists:result.delivery&&originalRepo?await fs.stat(path.join(result.delivery,'change.patch')).then(s=>s.size>0,()=>false):false,
+   metricsWarning:saved.metricsWarning??null,roles,requestTrace,metrics,stopConfirmed:result.stopConfirmed,leasesReleased,partial:result.partial??null,
+   listenerDelta:{sigint:process.listenerCount('SIGINT')-initialListeners.sigint,sigterm:process.listenerCount('SIGTERM')-initialListeners.sigterm},
+   candidateDigest:result.delivery?hash(JSON.stringify(await manifest(path.join(result.delivery,'source')))):null,
+   callCount:result.calls.length,originalDeadline:result.deadline,startedAt:result.startedAt,
    history:JSON.parse(JSON.stringify(result.history)),verificationId:result.verificationId,
    artifactExists:result.delivery?await fs.stat(path.join(result.delivery,'report.json')).then(()=>true,()=>false):false};
+ }catch(error){if(name!=='persistence-error')throw error;return {thrown:String(error),roles,leasesReleased,listenerDelta:{sigint:process.listenerCount('SIGINT')-initialListeners.sigint,sigterm:process.listenerCount('SIGTERM')-initialListeners.sigterm}};
  }finally{await fs.rm(root,{recursive:true,force:true});for(const workspace of workspaces)await fs.rm(workspace,{recursive:true,force:true});}
 }
-const result={};for(const name of ['happy','design','omission','no-contract','stale','downgrade'])result[name]=await scenario(name);
+const names=['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
+const result={};for(const name of names)result[name]=await scenario(name);
 console.log(JSON.stringify(result));
