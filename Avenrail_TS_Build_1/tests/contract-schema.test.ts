@@ -1,0 +1,50 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mergeContract,acceptancePlanSchema,bindPlanSchema,bindCoverageSchema} from '../src/acceptance.js';
+import {coverageSchema} from '../src/coverage.js';
+import {planSchema} from '../src/verification-tools.js';
+
+const contract=mergeContract(undefined,[
+ {id:'run',text:'Return correct results',sourceQuote:'Run',evidenceKind:'behavior'},
+ {id:'doc',text:'Provide usage instructions',sourceQuote:'Document',evidenceKind:'artifact'},
+ {id:'design',text:'Review design',sourceQuote:'Design',evidenceKind:'semantic'},
+],'Run. Document. Design.');
+// Evaluate the generated enum/anyOf binding constraints independently of runtime gates.
+function admits(schema:any,value:any):boolean {
+ if(schema.anyOf)return schema.anyOf.some((branch:any)=>admits(branch,value));
+ if(schema.enum&&!schema.enum.includes(value))return false;
+ if(schema.items&&Array.isArray(value)&&!value.every(item=>admits(schema.items,item)))return false;
+ if(schema.properties&&value&&typeof value==='object')
+  return Object.entries(value).every(([key,item])=>!schema.properties[key]||admits(schema.properties[key],item));
+ return true;
+}
+
+test('plan generation binds IDs to their evidence kind and execution methods',()=>{
+ const base=acceptancePlanSchema(planSchema),before=structuredClone(base);
+ const bound=bindPlanSchema(base,contract),check=bound.properties.checks.items;
+ for(const [id,kind,method] of [['run','behavior','command'],['run','behavior','http'],['doc','artifact','command'],['design','semantic','semantic']])
+  assert.equal(admits(check,{requirementIds:[id],evidenceKind:kind,method}),true);
+ for(const value of [
+  {requirementIds:['doc'],evidenceKind:'behavior',method:'command'},
+  {requirementIds:['doc'],evidenceKind:'artifact',method:'semantic'},
+  {requirementIds:['run','doc'],evidenceKind:'behavior',method:'command'},
+  {requirementIds:['unknown'],evidenceKind:'artifact',method:'command'},
+ ])assert.equal(admits(check,value),false,JSON.stringify(value));
+ assert.equal(admits(bound,{contractDigest:'stale'}),false);
+ assert.deepEqual(base,before);
+});
+
+test('coverage generation fixes identity and evidence floor while retaining FAIL and INCONCLUSIVE',()=>{
+ const before=structuredClone(coverageSchema),bound=bindCoverageSchema(coverageSchema,contract);
+ const row=bound.properties.requirements.items;
+ for(const verdict of ['PASS','FAIL','INCONCLUSIVE'])
+  assert.equal(admits(row,{requirementId:'doc',sourceQuote:'Document',method:'machine',verdict}),true);
+ for(const value of [
+  {requirementId:'doc',sourceQuote:'Document',method:'semantic'},
+  {requirementId:'doc',sourceQuote:'Design',method:'machine'},
+  {requirementId:'design',sourceQuote:'Design',method:'machine'},
+  {requirementId:'unknown',sourceQuote:'Document',method:'machine'},
+ ])assert.equal(admits(row,value),false,JSON.stringify(value));
+ assert.equal(admits(row,{requirementId:'design',sourceQuote:'Design',method:'semantic',verdict:'FAIL'}),true);
+ assert.deepEqual(coverageSchema,before);
+});

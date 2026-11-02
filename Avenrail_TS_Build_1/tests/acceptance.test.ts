@@ -124,6 +124,10 @@ test('synthetic original placeholder is rejected with actionable migration feedb
  const input=fixture();
  assert.throws(()=>mergeContract(undefined,[{...input.contract.requirements[0],id:'original'}],input.original),/omit this placeholder.*new IDs/);
 });
+test('unsourced requirement feedback identifies the exact quote and requirement',()=>{
+ const input=fixture();
+ assert.throws(()=>mergeContract(undefined,[{...input.contract.requirements[0],sourceQuote:'Invented quote'}],input.original),/Unmatched sourceQuote.*valid.*Invented quote.*contiguous exact substring/);
+});
 test('new original requirements advance the contract and invalidate old evidence',()=>{
  const input=fixture();const next=mergeContract(input.contract,[{id:'additional',text:'Reject wrong password with no side effect',sourceQuote:'错误密码拒绝',evidenceKind:'behavior'}],input.original);
  assert.equal(next.version,2);assert.notEqual(next.digest,input.contract.digest);rejects({...input,contract:next},/another acceptance contract/);

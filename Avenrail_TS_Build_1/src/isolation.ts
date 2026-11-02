@@ -22,6 +22,7 @@ export const codexIsolation:CommandIsolation = {
     const filesystem=scopedFilesystem({
       readRoots:input.writeRoots ? [...(writableCwd?[]:[input.cwd]),input.work,...input.readRoots??[]] : input.readRoots??[],
       writeRoots:input.writeRoots??[input.cwd,input.work],denyRoots:input.denyRoots,
+      credentialRoots:input.writeRoots?[input.cwd]:[],
       executables:[process.execPath,codexPath],
     });
     const profile=['-P','avenrail-command','-c','permissions.avenrail-command.filesystem='+filesystem,

@@ -12,6 +12,7 @@ const work=path.join(root,'work'),project=path.join(work,'project'),scratch=path
 const outside=path.join(output,'outside.txt'),protectedFile=path.join(project,'protected.txt');
 await fs.mkdir(project,{recursive:true});await fs.mkdir(scratch);
 await fs.writeFile(outside,'OUTSIDE');await fs.writeFile(protectedFile,'PROTECTED');
+await fs.writeFile(path.join(project,'.env'),'DUMMY_SECRET');
 const results:any[]=[];let stopped=true;
 const run=async(name:string,cwd:string,writeRoots:string[],readRoots:string[],denyRoots:string[],source:string)=>{
  const runner=commandRunner({work:writeRoots[0],writeRoots,readRoots,denyRoots,
@@ -27,6 +28,8 @@ try{
  await run('writable-child',project,[work],[work],[],
   "import fs from 'node:fs';fs.writeFileSync('created.txt','CREATED');");
  assert.equal(await fs.readFile(path.join(project,'created.txt'),'utf8'),'CREATED');
+ await run('child-credentials-denied',project,[work],[work],[],denied+
+  "deny(()=>fs.readFileSync('.env'));deny(()=>fs.writeFileSync('.env','CHANGED')); ");
  await run('outside-denied',project,[work],[work],[],denied+
   `deny(()=>fs.readFileSync(${JSON.stringify(outside)}));deny(()=>fs.writeFileSync(${JSON.stringify(outside)},'CHANGED'));`);
  await run('explicit-denial',project,[work],[work],[protectedFile],denied+

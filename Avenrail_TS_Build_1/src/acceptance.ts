@@ -18,6 +18,9 @@ function requirements(value:unknown, original:string):Requirement[] {
  const seen = new Set<string>();
  return value.map(r => {
   if (record(r) && r.id === 'original') throw Error('Reserved synthetic requirement ID original: omit this placeholder and register specific requirements with new IDs');
+  if (record(r) && text(r.sourceQuote) && !original.includes(r.sourceQuote)) {
+   throw Error('Unmatched sourceQuote for requirement '+String(r.id)+': '+JSON.stringify(r.sourceQuote)+'. Copy a contiguous exact substring of the original request; do not paraphrase or repeat words omitted from a list.');
+  }
   if (!record(r) || !text(r.id) || r.id === 'original' || seen.has(r.id) ||
       !text(r.text) || !text(r.sourceQuote) || !original.includes(r.sourceQuote) || !kinds.includes(r.evidenceKind)) {
    throw Error('Invalid, duplicate or unsourced acceptance requirement');
@@ -67,6 +70,35 @@ export function acceptancePlanSchema(base:any) {
  return schema;
 }
 
+/** Constrain known identities during generation; execution still uses validatePlan. */
+export function bindPlanSchema(base:any, contract:AcceptanceContract) {
+ const schema=structuredClone(base),check=schema.properties.checks.items;
+ schema.properties.contractDigest={type:'string',enum:[contract.digest]};
+ schema.properties.checks.items={anyOf:kinds.flatMap(kind=>{
+  const allowed=contract.requirements.filter(r=>r.evidenceKind===kind).map(r=>r.id);
+  if(!allowed.length)return [];
+  const variant=structuredClone(check);
+  variant.properties.evidenceKind={type:'string',enum:[kind]};
+  variant.properties.requirementIds={type:'array',items:{type:'string',enum:allowed}};
+  variant.properties.method={type:'string',enum:kind==='semantic'?['semantic']:kind==='artifact'?['command']:['command','http','browser']};
+  return [variant];
+ })};
+ return schema;
+}
+
+/** Reviewers choose verdicts and cite evidence, not immutable requirement metadata. */
+export function bindCoverageSchema(base:any, contract:AcceptanceContract) {
+ const schema=structuredClone(base),row=schema.properties.requirements.items;
+ schema.properties.requirements.items={anyOf:contract.requirements.map(requirement=>{
+  const variant=structuredClone(row);
+  variant.properties.requirementId={type:'string',enum:[requirement.id]};
+  variant.properties.sourceQuote={type:'string',enum:[requirement.sourceQuote]};
+  variant.properties.method={type:'string',enum:[requirement.evidenceKind==='semantic'?'semantic':'machine']};
+  return variant;
+ })};
+ return schema;
+}
+
 /** These labels constrain admissible evidence, not the truth of arbitrary generated test code. */
 export function validatePlan(plan:any, contract:AcceptanceContract, original:string):string {
  validateContract(contract, original);
@@ -93,7 +125,7 @@ export function validatePlan(plan:any, contract:AcceptanceContract, original:str
   }
   for (const id of c.requirementIds) {
    const r = known.get(id);
-   if (!r || r.evidenceKind !== c.evidenceKind) throw Error('Evidence does not satisfy registered requirement: '+id);
+   if (!r || r.evidenceKind !== c.evidenceKind) throw Error('Evidence does not satisfy registered requirement: '+id+'; expected '+(r?.evidenceKind??'a registered ID')+', received '+c.evidenceKind+' in check '+c.id);
    if (c.required) covered.add(id);
   }
  }
