@@ -76,6 +76,7 @@ export async function runNext(input:{prompt:string;repo?:string;maxSeconds:numbe
  }
  const contract=mergeContract(state.acceptanceContract,view.requirements,prompt);
  if(contract.digest!==state.acceptanceContract?.digest){
+  await fs.mkdir(path.join(root,'acceptance'),{recursive:true});
   await atomic(path.join(root,'acceptance',contract.digest+'.json'),contract);
   state.acceptanceContract=contract;state.verificationId='';state.verification=null;state.lastCoverageReview=null;
  }
