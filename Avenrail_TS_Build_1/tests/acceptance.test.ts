@@ -120,6 +120,10 @@ test('registered text, quotes and evidence floors cannot be rewritten after fail
   {evidenceKind:'semantic'}, {evidenceKind:'artifact'}, {text:'File exists'}, {sourceQuote:'正确密码登录成功'},
  ]) assert.throws(()=>mergeContract(input.contract,[{...input.contract.requirements[1],...change}],input.original),/rewrite or downgrade/);
 });
+test('synthetic original placeholder is rejected with actionable migration feedback',()=>{
+ const input=fixture();
+ assert.throws(()=>mergeContract(undefined,[{...input.contract.requirements[0],id:'original'}],input.original),/omit this placeholder.*new IDs/);
+});
 test('new original requirements advance the contract and invalidate old evidence',()=>{
  const input=fixture();const next=mergeContract(input.contract,[{id:'additional',text:'Reject wrong password with no side effect',sourceQuote:'错误密码拒绝',evidenceKind:'behavior'}],input.original);
  assert.equal(next.version,2);assert.notEqual(next.digest,input.contract.digest);rejects({...input,contract:next},/another acceptance contract/);
