@@ -17,6 +17,7 @@ function requirements(value:unknown, original:string):Requirement[] {
  if (!Array.isArray(value) || !value.length) throw Error('Acceptance requirements must be a nonempty array');
  const seen = new Set<string>();
  return value.map(r => {
+  if (record(r) && r.id === 'original') throw Error('Reserved synthetic requirement ID original: omit this placeholder and register specific requirements with new IDs');
   if (!record(r) || !text(r.id) || r.id === 'original' || seen.has(r.id) ||
       !text(r.text) || !text(r.sourceQuote) || !original.includes(r.sourceQuote) || !kinds.includes(r.evidenceKind)) {
    throw Error('Invalid, duplicate or unsourced acceptance requirement');
