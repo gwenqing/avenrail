@@ -1,0 +1,104 @@
+// Runtime wiring test only. Model, sandbox and process ownership are explicit stubs.
+// This does NOT establish native Codex performance, model judgment or macOS isolation.
+import {promises as fs} from 'node:fs';
+import path from 'node:path';
+import {tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
+import {spawn,spawnSync} from 'node:child_process';
+import vm from 'node:vm';
+import * as nodeModule from 'node:module';
+const src=fileURLToPath(new URL('../../src/',import.meta.url));
+const hash=value=>createHash('sha256').update(value).digest('hex');
+async function manifest(root){
+ const files={};
+ async function walk(dir){for(const e of (await fs.readdir(dir,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){
+  const f=path.join(dir,e.name);if(e.isDirectory())await walk(f);else files[path.relative(root,f)]=hash(await fs.readFile(f));
+ }}
+ await walk(root);return files;
+}
+const atomic=async(file,value)=>{await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,JSON.stringify(value));};
+async function scenario(name){
+ const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-loop-')),workspaces=[];
+ const design=name==='design',omission=name==='omission';
+ const original=design?'Only write a design document.':omission?'Return 2. Preserve input.':'Return 2.';
+ const requirements=[{id:'R1',text:design?'Only write a design document.':'Return 2.',sourceQuote:design?original:'Return 2.',evidenceKind:design?'semantic':'behavior'}];
+ if(omission)requirements.push({id:'R2',text:'Preserve input.',sourceQuote:'Preserve input.',evidenceKind:'behavior'});
+ const steps=name==='no-contract'?['delegate','stop']:name==='stale'?['delegate','verify','verify','finalize','stop']:name==='downgrade'?['delegate','verify','delegate','stop']:['delegate','verify','finalize','stop'];
+ let index=0,verifiers=0,executors=0,state;
+ const context=vm.createContext({process,console:{...console,log(){}},setTimeout,clearTimeout,AbortController,structuredClone,Buffer});
+ const mappedFs={...fs,mkdtemp:async prefix=>{
+  const dir=await fs.mkdtemp(prefix.startsWith('/private/tmp/avenrail-next-')?path.join(tmpdir(),'avenrail-loop-work-'):prefix);
+  if(prefix.startsWith('/private/tmp/avenrail-next-'))workspaces.push(dir);return dir;
+ }};
+ const commandRunner=input=>async request=>{
+  input.onStop(false);
+  if(request.argv[2]?.includes('inside-canary')){
+   await fs.writeFile(path.join(request.cwd,'inside-canary'),'OK');input.onStop(true);
+   return {exit:{code:0},stdout:'OUTSIDE_READ_AND_WRITE_DENIED',stderr:'',timedOut:false};
+  }
+  const r=spawnSync(request.argv[0],request.argv.slice(1),{cwd:request.cwd,encoding:'utf8',timeout:5000});
+  input.onStop(true);return {argv:request.argv,exit:{code:r.status},stdout:r.stdout,stderr:r.stderr,timedOut:Boolean(r.error)};
+ };
+ async function execute(input){
+  const role=path.basename(input.dir).replace(/^\d+-/,'');let response;
+  if(role==='controller'){
+   state=JSON.parse(input.prompt.slice(input.prompt.lastIndexOf('State:\n')+7));
+   const kind=steps[index++]??'stop';let taskView=null;
+   if(index===1&&name!=='no-contract')taskView={requirements,preserve:[],unknowns:[],nextWork:[]};
+   if(name==='downgrade'&&index===3)taskView={requirements:requirements.map(r=>({...r,evidenceKind:'semantic'})),preserve:[],unknowns:[],nextWork:[]};
+   response={basedOnRevision:state.revision,reason:'Deterministic integration fixture',evidenceRefs:[],expectedObservation:'',kind,request:'Fixture action',candidateId:state.candidateId,verificationId:state.verificationId,session:'fresh',taskView};
+  }else if(role==='executor'){
+   executors++;await fs.writeFile(path.join(input.work,'project',design?'DESIGN.md':'app.mjs'),design?'Interface: local function. Tradeoff: minimal scope.\n':'console.log(2);\n');response='Fixture artifact written';
+  }else if(role==='verifier'){
+   verifiers++;
+   const plan={contractDigest:name==='stale'&&verifiers===2?'stale-contract':state.acceptanceContract.digest,coverage:'Fixture coverage',checks:requirements.map(r=>({
+    id:'check-'+r.id,requirement:r.text,sourceRefs:[design?'DESIGN.md':'app.mjs'],sourceQuote:r.sourceQuote,required:true,
+    requirementIds:[r.id],evidenceKind:r.evidenceKind,assertion:{subject:design?'DESIGN.md':'app.mjs',exercise:design?'Read design':'Run program',expected:r.text},
+    method:design?'semantic':'command',argv:design?[]:[process.execPath,'app.mjs'],expectedExit:0,expectedStdout:name==='downgrade'?'NOT_PRESENT':'2',timeoutMs:5000,service:null,steps:[]
+   }))};
+   await fs.writeFile(path.join(input.scratch,'plan.json'),JSON.stringify(plan));response={planFile:'plan.json'};
+  }else if(role==='semantic'){
+   response={verdict:'PASS',evidencePaths:['DESIGN.md'],scope:'Fixture semantic judgment',limitations:'Stub, not a real model review'};
+  }else if(role==='coverage'){
+   response={complete:true,unverified:[],conflicts:[],corrections:[],requirements:(omission?requirements.slice(0,1):requirements).map(r=>({
+    requirementId:r.id,text:r.text,sourceQuote:r.sourceQuote,method:design?'semantic':'machine',checkIds:['check-'+r.id],evidencePaths:design?['DESIGN.md']:[],verdict:'PASS',limitation:''
+   }))};
+  }else throw Error('Unexpected fixture role: '+role);
+  await fs.writeFile(path.join(input.dir,'stdout.jsonl'),JSON.stringify({type:'item.completed',item:{type:'agent_message',text:typeof response==='string'?response:JSON.stringify(response)}})+'\n');
+  return {work:input.work,status:'GENERATED',stopConfirmed:true,threadId:'fixture-thread'};
+ }
+ const stubs={
+  'node:fs':{promises:mappedFs},'node:path':{default:path},'node:url':{fileURLToPath},'node:crypto':{createHash},'node:child_process':{spawn},
+  './plan-artifact.js':{readPlanArtifact:async(scratch,response)=>fs.readFile(path.join(scratch,response.planFile),'utf8')},
+  './verification-tools.js':{planSchema:{required:['checks'],properties:{checks:{items:{required:['id'],properties:{id:{type:'string'}}}}}},webCheck:async()=>{throw Error('Unexpected web fixture');}},
+  './command-runner.js':{commandRunner},
+  './project.js':{digest:hash,fileManifest:manifest,projectFacts:async project=>({files:await manifest(project)}),sameFiles:(a,b)=>JSON.stringify(a)===JSON.stringify(b),copyInput:()=>{throw Error('Unexpected repo fixture');},writePatch:()=>{},observeInput:()=>{}},
+  './executors/codex.js':{execute,codexPath:process.execPath},'./process.js':{monitorOwned:()=>{}},
+  './workspace.js':{acquireLease:async()=>({release:async()=>{}}),assertControlLocation:async()=>{}},'./run.js':{atomic}
+ };
+ const modules=new Map();
+ async function load(id){
+  if(modules.has(id))return modules.get(id);
+  let module;
+  if(stubs[id]){const values=stubs[id];module=new vm.SyntheticModule(Object.keys(values),function(){for(const [key,value] of Object.entries(values))this.setExport(key,value);},{context});}
+  else{
+   const name=id==='entry'?'next':id==='./acceptance.js'?'acceptance':id==='./coverage.js'?'coverage':null;
+   if(!name)throw Error('Unexpected module: '+id);
+   const file=path.join(src,name+'.ts');const source=await fs.readFile(file,'utf8');
+   const output=nodeModule.stripTypeScriptTypes?nodeModule.stripTypeScriptTypes(source,{mode:'strip',sourceUrl:file}):(await import('esbuild')).transformSync(source,{loader:'ts',format:'esm',target:'es2022',sourcefile:file}).code;
+   module=new vm.SourceTextModule(output,{context,identifier:file,initializeImportMeta:meta=>{meta.url=new URL(file,'file:').href;}});
+  }
+  modules.set(id,module);return module;
+ }
+ try{
+  const entry=await load('entry');await entry.link(id=>load(id));await entry.evaluate();
+  const result=await entry.namespace.runNext({prompt:original,maxSeconds:60,dataDir:path.join(root,'data')});
+  const saved=JSON.parse(await fs.readFile(path.join(result.root,'run.json'),'utf8'));
+  return {status:result.status,savedStatus:saved.status,executors,contractDigest:saved.acceptanceContract?.digest,
+   history:JSON.parse(JSON.stringify(result.history)),verificationId:result.verificationId,
+   artifactExists:result.delivery?await fs.stat(path.join(result.delivery,'report.json')).then(()=>true,()=>false):false};
+ }finally{await fs.rm(root,{recursive:true,force:true});for(const workspace of workspaces)await fs.rm(workspace,{recursive:true,force:true});}
+}
+const result={};for(const name of ['happy','design','omission','no-contract','stale','downgrade'])result[name]=await scenario(name);
+console.log(JSON.stringify(result));
