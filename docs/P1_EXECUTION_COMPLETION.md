@@ -99,3 +99,17 @@ node --import tsx scripts/p1-native-smoke.ts --run-native --executor both
 本轮环境 Node v24.22.1 / Linux，没有 tsx/TypeScript 编译器及真实 Claude/Codex CLI。通过 Node 内置 stripTypeScriptTypes 将定向源码转换为 JS 后使用 node:test 执行：62 项适配器/核心测试 + 30 项主循环测试，92/92 PASS。新增正反例覆盖不完整 help、版本边界、未知版本、restricted/strict MCP 拒绝、版本退出失败、预检超时和零模型/工具启动；已有 Codex 默认隔离参数与会话兼容测试通过。主循环仍使用明确模型/隔离替身。初次主循环检查缺少本地源文件，补齐相同基线文件后通过；不是产品修复。
 
 没有执行 npm ci、完整 build/npm test 或严格类型检查；没有真实 CLI、模型、macOS 隔离验证。可进入受支持机器上的原生验收阶段，继续保持 Draft，尚不能认定可发布。
+
+### 同日后续：完整依赖与正式测试已补齐
+
+以下结果更新前一节的环境限制，不覆盖此前运行记录。
+
+- 从提交 `e40e27b77be55a454bb99637d6efe398b91fbd95` 读取完整 Avenrail_TS_Build_1 文件；未改动 package.json 或锁文件。
+- 在 Linux / Node v24.22.1 上，先 ignore-scripts 安装成功，再完成正常 `npm ci --no-audit --no-fund --fetch-retries=0 --fetch-timeout=10000`（包括安装脚本），使用锁定 TypeScript 7.0.2 / tsx 4.23.15。
+- 正式 `npm run build` PASS；正常 npm ci 后再次 build PASS。
+- 正式 `npm test` 首轮 176/180：4 项测试因写死的 `/private/tmp` 在 Linux 不存在而 ENOENT。准备该目录后 180/180 PASS；正常 npm ci 后最终重跑仍 180/180 PASS，0 失败/跳过/取消。没有修改测试源码或断言。
+- 定向测试严格类型检查 PASS：`node_modules/.bin/tsc --ignoreConfig --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --types node tests/claude-backend.test.ts tests/completion-core.test.ts tests/completion-runtime.test.ts`。
+- 发现未加入 PATH 的 `/opt/codex/bin/codex`，版本 `0.166.0-alpha.1`；version/sandbox help 能运行。通过产品原始 codexIsolation 参数启动最小无模型写文件命令，10 秒超时（ETIMEDOUT），未创建目标文件；无残留该探测进程。原因未确认，不宣称是产品 bug 或原生隔离成功。
+- Claude CLI 仍不可用，未执行真实 Claude 参数解析/模型调用；未验证 macOS、真实模型双后端任务、HTTP/浏览器、原生取消/恢复。查询该提交未返回 PR workflow run，不能声称远端 CI 已绿。
+
+结论：完整构建、180 项正式自动化测试及定向严格类型检查门槛已通过。可以进入受支持机器的原生验收；原生验证仍阻塞，PR 保持 Draft，不具备发布验收结论。
