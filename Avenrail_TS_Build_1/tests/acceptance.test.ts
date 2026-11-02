@@ -188,3 +188,10 @@ test('actual good/bad login fixtures demonstrate a behavioral check distinguishe
   }
  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });
+
+test('noncontiguous check quote reports the exact check and repair guidance without accepting it',()=>{
+ const input=fixture();input.plan.checks[0].sourceQuote='正确密码登录成功错误密码拒绝';
+ assert.throws(()=>validatePlan(input.plan,input.contract,input.original),/Unmatched check sourceQuote: check-valid.*正确密码登录成功错误密码拒绝.*contiguous exact substring/);
+ input.plan.checks[0].sourceQuote='正确密码登录成功';
+ assert.equal(validatePlan(input.plan,input.contract,input.original),input.report.planDigest);
+});

@@ -61,3 +61,11 @@ test('coverage generation fixes identity and evidence floor while retaining FAIL
  assert.equal(admits(row,{requirementId:'design',sourceQuote:'Design',method:'semantic',verdict:'FAIL'}),true);
  assert.deepEqual(coverageSchema,before);
 });
+
+test('plan quote guidance offers valid registered clauses without excluding other exact substrings',()=>{
+ const bound=bindPlanSchema(acceptancePlanSchema(planSchema),contract);
+ for(const variant of bound.properties.checks.items.anyOf){
+  const quote=variant.properties.sourceQuote;assert.equal(quote.enum,undefined);assert.match(quote.description,/Never concatenate nonadjacent clauses/);
+  for(const requirement of contract.requirements.filter(r=>r.evidenceKind===variant.properties.evidenceKind.enum[0]))assert.ok(quote.description.includes(JSON.stringify(requirement.sourceQuote)));
+ }
+});

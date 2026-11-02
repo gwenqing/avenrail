@@ -80,6 +80,7 @@ export function bindPlanSchema(base:any, contract:AcceptanceContract) {
   const variant=structuredClone(check);
   variant.properties.evidenceKind={type:'string',enum:[kind]};
   variant.properties.requirementIds={type:'array',items:{type:'string',enum:allowed}};
+  variant.properties.sourceQuote={type:'string',description:'Copy one contiguous exact substring of the original request. Never concatenate nonadjacent clauses. For a grouped check a single relevant registered quote suffices; requirementIds bind all covered requirements. Valid registered examples: '+JSON.stringify(contract.requirements.filter(r=>r.evidenceKind===kind).map(r=>r.sourceQuote))};
   variant.properties.method={type:'string',enum:kind==='semantic'?['semantic']:kind==='artifact'?['command']:['command','http','browser']};
   return [variant];
  })};
@@ -122,6 +123,8 @@ export function validatePlan(plan:any, contract:AcceptanceContract, original:str
  const known = new Map(contract.requirements.map(r => [r.id,r]));
  const covered = new Set<string>(), checks = new Set<string>();
  for (const c of plan.checks) {
+  if(record(c)&&text(c.sourceQuote)&&!original.includes(c.sourceQuote))
+   throw Error('Unmatched check sourceQuote: '+String(c.id)+'; received '+JSON.stringify(c.sourceQuote)+'. Quote one contiguous exact substring of the original request; do not concatenate fragments across omitted clauses. A grouped check may quote one relevant original clause; requirementIds carry its full coverage.');
   if (!record(c) || !text(c.id) || checks.has(c.id) || !ids(c.requirementIds) || !kinds.includes(c.evidenceKind) ||
       typeof c.required !== 'boolean' || !['command','http','browser','semantic'].includes(c.method) ||
       !ids(c.sourceRefs) || !text(c.sourceQuote) || !original.includes(c.sourceQuote) ||
