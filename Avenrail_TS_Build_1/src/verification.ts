@@ -1,12 +1,14 @@
+import {loadReusablePlan,recordReusablePlan,reusePlanSchema,type ReusablePlan} from './plan-reuse.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { planSchema as basePlanSchema, webCheck } from './verification-tools.js';
-import { acceptancePlanSchema, validatePlan, bindObservation, type AcceptanceContract } from './acceptance.js';
+import { acceptancePlanSchema, bindPlanSchema, validatePlan, bindObservation, type AcceptanceContract } from './acceptance.js';
 import { repairSemanticReferences } from './coverage.js';
 import { digest as hash, fileManifest as manifest, observeInput, sameFiles } from './project.js';
 import { atomic } from './run.js';
 import type { Metrics } from './runtime-metrics.js';
-const planSchema = acceptancePlanSchema(basePlanSchema);
+import {inlineNodeSyntaxProbe} from './plan-syntax.js';
+const planSchema = reusePlanSchema(acceptancePlanSchema(basePlanSchema));
 type Snapshot = {
     candidateId: string;
     acceptanceContract: AcceptanceContract;
@@ -15,6 +17,8 @@ type Snapshot = {
     repo?: string;
     inputManifest: any;
     trustedVerificationEvidence: any[];
+    planRecords: ReusablePlan[];
+    planEnvironment: string;
 };
 type Model = (role: string, prompt: string, sandbox: 'read-only' | 'workspace-write', schema?: object, threadId?: string) => Promise<string>;
 /** Executes a sealed plan and returns a report. Publication belongs to the main loop. */
@@ -27,6 +31,7 @@ export async function executeVerification(input: {
     prompt: string;
     d: {
         request: string;
+        reuseVerificationId?: string;
     };
     before: Record<string, string>;
     prepared: {
@@ -46,7 +51,8 @@ export async function executeVerification(input: {
     const { state, root, work, project, productRoot, prompt, d, before, prepared, model, command, verificationContext, lastModelWork, knownRawRefs, signal, onStop, isStopped, wrapPlan, metrics } = input;
     let originalObservation: any;
     return metrics.measure('phase', 'verification', async () => {
-        let plan = JSON.parse(await model('verifier', `Construct a plan artifact as instructed by PLAN TRANSPORT below. Read source files but do not execute checks or write a report; only write the plan in your authorized scratch. The platform seals and executes the plan. Independent runtime context:\n${JSON.stringify(verificationContext())}\nIndependently derive acceptance checks from ORIGINAL request:\n${prompt}\nCandidate ${state.candidateId}. The runtime has already collected these independent platform observations: ${JSON.stringify(state.trustedVerificationEvidence)}. It rechecks them at finalize. Cite these as observation:original-input-integrity and observation:patch-application. These are actual read-only source/HEAD/status comparisons and real patch application, not model assertions. Do not try writing the original repository to test isolation. Inspect project read-only. Request: ${d.request}. Return a CONCISE plan mapping ALL registered acceptanceContract requirements to required checks. Copy contractDigest exactly. Each check needs requirementIds, matching evidenceKind and assertion={subject,exercise,expected} describing the actual product entry point, action/input and observable expected result. behavior must exercise the product and assert behavior; file existence/build success is artifact evidence and cannot cover a behavior requirement. The runtime seals these mappings before execution. Labels are not proof: choose commands/interactions that really perform the assertion. Semantic checks still need mapped IDs and actual scoped reviews. required=true only for original necessary requirements, with sourceQuote an exact substring of the original request; optional optimizations must be required=false. Do not make suggested improvements into mandatory criteria. Prefer 1-4 grouped assertion commands, not redundant checks. Do not generate a second product. Checks must not modify existing source files; use OS temp directories for fixtures. IMPORTANT CWD CONTRACT: your read-only inspection cwd contains project/, but every returned command/service argv runs INSIDE the project root, directly containing the listed files. Do not prefix project/ or chdir into project/. Use relative filenames from the file list. method command: argv runs in an isolated candidate copy; use node -e assertions to exercise behavior including negative cases. expectedStdout is a required substring (empty allowed); use nonzero exit for failed assertions. Do not trust implementation self-reports. Do not start unmanaged background processes or access credentials. HTTP/browser checks use service={argv,readyPath,readyStatus,timeoutMs}; argv may use {PORT}, PORT/HOST/DATA_DIR are provided; services are managed and closed. For static files service argv can be [${JSON.stringify(process.execPath)},${JSON.stringify(path.join(productRoot, 'lib/static-server.js'))},"."] (select actual build directory). HTTP steps action GET/POST/PUT/PATCH/DELETE, selector=relative path, value=JSON request body or empty, expected=JSON {status,json:optional subset,includes:optional string,capture:optional name}; later fields may use {{captureName.id}}; action restart tests persistence. Browser steps action goto/reload/click/fill/select/press/check/uncheck/assertText/assertValue/assertVisible/assertCount/assertURL; selector is a Playwright locator, value supplies action input, expected supplies assertion value; all fields present (unused empty). Use actual page selectors, never require platform DOM hooks. service null and steps [] for commands. semantic checks use argv [], service null, steps [], requirement states explicit review scope. coverage must explain limitations. Use explicitly scoped semantic checks for semantic requirements; command success cannot prove semantic quality.`, 'read-only', planSchema));
+        const reused = d.reuseVerificationId ? await loadReusablePlan({root,id:d.reuseVerificationId,records:state.planRecords,contract:state.acceptanceContract,original:prompt,files:before,environment:state.planEnvironment}) : null;
+        let plan = reused ? reused.plan : JSON.parse(await model('verifier', `Construct a plan artifact as instructed by PLAN TRANSPORT below. Include reuseGuards as candidate-relative paths of stable interface contracts or external test harness files that must not change before reusing this plan (empty is allowed). Config and conventional test files are guarded automatically. Do not use this field as evidence of correctness. Read source files but do not execute checks or write a report; only write the plan in your authorized scratch. The platform seals and executes the plan. Independent runtime context:\n${JSON.stringify(verificationContext())}\nIndependently derive acceptance checks from ORIGINAL request:\n${prompt}\nCandidate ${state.candidateId}. The runtime has already collected these independent platform observations: ${JSON.stringify(state.trustedVerificationEvidence)}. It rechecks them at finalize. Cite these as observation:original-input-integrity and observation:patch-application. These are actual read-only source/HEAD/status comparisons and real patch application, not model assertions. Do not try writing the original repository to test isolation. Inspect project read-only. Request: ${d.request}. Return a CONCISE plan mapping ALL registered acceptanceContract requirements to required checks. Copy contractDigest exactly. Each check needs requirementIds, matching evidenceKind and assertion={subject,exercise,expected} describing the actual product entry point, action/input and observable expected result. behavior must exercise the product and assert behavior; file existence/build success is artifact evidence and cannot cover a behavior requirement. Match each registered evidenceKind exactly: artifact uses method command (including documentation/dependency/export checks), semantic uses method semantic, behavior uses command/http/browser. Never map a semantic review to an artifact requirement. The runtime seals these mappings before execution. Labels are not proof: choose commands/interactions that really perform the assertion. Semantic checks still need mapped IDs and actual scoped reviews. required=true only for original necessary requirements, with sourceQuote an exact substring of the original request; optional optimizations must be required=false. Do not make suggested improvements into mandatory criteria. Prefer 1-4 grouped assertion commands, not redundant checks. Do not generate a second product. Checks must not modify existing source files; use OS temp directories for fixtures. IMPORTANT CWD CONTRACT: your read-only inspection cwd contains project/, but every returned command/service argv runs INSIDE the project root, directly containing the listed files. Do not prefix project/ or chdir into project/. Use relative filenames from the file list. method command: argv runs in an isolated candidate copy; use node -e assertions to exercise behavior including negative cases. For file contents, imports, exports, dependency declarations and documentation, use direct Node fs/assert checks too. Pass Node source as a single argv element; argv is already an argument array and is NOT a shell string. Do not wrap these assertions in sh -c or bash -c or build nested grep/shell quotes. If a prior checker had a shell syntax error, replace that checker with a direct program while preserving the original assertion; never treat the syntax failure as a product PASS. expectedStdout is a required substring (empty allowed); use nonzero exit for failed assertions. Do not trust implementation self-reports. Do not start unmanaged background processes or access credentials. HTTP/browser checks use service={argv,readyPath,readyStatus,timeoutMs}; argv may use {PORT}, PORT/HOST/DATA_DIR are provided; services are managed and closed. For static files service argv can be [${JSON.stringify(process.execPath)},${JSON.stringify(path.join(productRoot, 'lib/static-server.js'))},"."] (select actual build directory). HTTP steps action GET/POST/PUT/PATCH/DELETE, selector=relative path, value=JSON request body or empty, expected=JSON {status,json:optional subset,includes:optional string,capture:optional name}; later fields may use {{captureName.id}}; action restart tests persistence. Browser steps action goto/reload/click/fill/select/press/check/uncheck/assertText/assertValue/assertVisible/assertCount/assertURL; selector is a Playwright locator, value supplies action input, expected supplies assertion value; all fields present (unused empty). Use actual page selectors, never require platform DOM hooks. service null and steps [] for commands. semantic checks use argv [], service null, steps [], requirement states explicit review scope. coverage must explain limitations. Use explicitly scoped semantic checks for semantic requirements; command success cannot prove semantic quality.`, 'read-only', bindPlanSchema(planSchema, state.acceptanceContract)));
         if (wrapPlan) {
             const originalPlan = structuredClone(plan);
             plan = wrapPlan(plan);
@@ -56,6 +62,7 @@ export async function executeVerification(input: {
         const verificationId = String(state.revision) + '-' + Date.now(), dir = path.join(root, 'verifications', verificationId);
         await fs.mkdir(dir, { recursive: true });
         await atomic(path.join(dir, 'plan.json'), { ...plan, candidateId: state.candidateId, planDigest });
+        const reusablePlan = recordReusablePlan({plan,sealedBytes:await fs.readFile(path.join(dir,'plan.json'),'utf8'),files:before,contract:state.acceptanceContract,original:prompt,candidateId:state.candidateId,verificationId,environment:state.planEnvironment,ephemeralRoots:[root,work]});
         const observations: any[] = [];
         if (!Array.isArray(plan.checks) || !plan.checks.length || plan.checks.length > 12 || new Set(plan.checks.map((c: any) => c.id)).size !== plan.checks.length)
             throw Error('Invalid verification check list');
@@ -63,6 +70,22 @@ export async function executeVerification(input: {
         await fs.mkdir(checkWork);
         await metrics.measure('snapshot', 'verification-input', async () => fs.cp(project, path.join(checkWork, 'project'), { recursive: true }));
         const checkProject = path.join(checkWork, 'project');
+        const syntax:any[]=[];
+        const syntaxDir=path.join(dir,'syntax-source');await fs.mkdir(syntaxDir);
+        for(const c of plan.checks){
+            const probe=c.method==='command'&&c.expectedExit===0?inlineNodeSyntaxProbe(c.argv):undefined;
+            if(!probe)continue;
+            let parsed=false,last:any;const syntaxRef=path.join(dir,'syntax.json');
+            for(const format of probe.formats){
+                const sourceFile=path.join(syntaxDir,hash(c.id)+'.'+format);await fs.writeFile(sourceFile,probe.source,{flag:'wx'});
+                const result=await command([process.execPath,'--check',sourceFile],checkProject,Math.min(10000,c.timeoutMs));last=result;
+                syntax.push({check:c.id,format,typeErasure:probe.typeErasure,scope:'PARSE_ONLY_NOT_ACCEPTANCE_EVIDENCE',...result});
+                await atomic(syntaxRef,syntax);
+                if(!isStopped())throw Error('STOP_UNCONFIRMED: check syntax preflight');
+                if(!result.timedOut&&result.exit.code===0){parsed=true;break;}
+            }
+            if(!parsed)throw Error('Invalid generated Node assertion '+c.id+'; parse-only preflight failed before product checks. Correct the checker program, preserve the original requirement, and generate a fresh plan. Evidence: '+syntaxRef+'\n'+String(last.stderr).slice(-6000));
+        }
         for (const c of plan.checks) {
             if (c.required !== false && (!c.sourceQuote || !prompt.includes(c.sourceQuote)))
                 throw Error('Required check lacks exact original source quote');
@@ -106,8 +129,8 @@ export async function executeVerification(input: {
         if (changedInputs.length)
             observations.push({ check: 'source-integrity', method: 'command', status: 'FAIL', changedInputs });
         const unchanged = JSON.stringify(before) === JSON.stringify(await manifest(project));
-        const result = { verificationId, planRef: path.join(dir, 'plan.json'), candidateId: state.candidateId, contractDigest: state.acceptanceContract.digest, planDigest, coverage: plan.coverage, observations, unchanged, status: observations.length && unchanged && observations.every(o => o.required === false || o.status === 'PASS') ? 'PASS' : 'FAIL' };
+        const result = { verificationId, planRef: path.join(dir, 'plan.json'), candidateId: state.candidateId, contractDigest: state.acceptanceContract.digest, planDigest, coverage: plan.coverage, planReuse:reused?.from ?? null, observations, unchanged, status: observations.length && unchanged && observations.every(o => o.required === false || o.status === 'PASS') ? 'PASS' : 'FAIL' };
         await atomic(path.join(dir, 'report.json'), result);
-        return { report: result, originalObservation };
+        return { report: result, originalObservation, reusablePlan };
     });
 }

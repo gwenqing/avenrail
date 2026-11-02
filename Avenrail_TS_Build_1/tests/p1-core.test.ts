@@ -6,6 +6,17 @@ import {createRunStore,type RunState} from '../src/run-store.js';
 import {mergeContract} from '../src/acceptance.js';
 
 const request='Return 2. Preserve input.';
+test('controller view hides only the synthetic original placeholder and keeps full original scope',()=>{
+ const original='Return 2. Preserve input.';
+ const taskView={requirements:[{id:'original',text:original,sourceQuote:original},{id:'legacy',text:'Return 2.',sourceQuote:'Return 2.'}],preserve:['Keep input'],unknowns:['Unknown'],nextWork:[]};
+ const run={root:'/records',originalRequest:original,taskView,history:[],calls:[],deadline:100};
+ const before=structuredClone(run);
+ const view=buildDecisionContext(run,{files:{}},'/facts',0);
+ assert.equal(view.originalRequest,original);assert.equal(view.acceptanceContract,null);
+ assert.deepEqual(view.taskView.requirements,[taskView.requirements[1]]);
+ assert.deepEqual(view.taskView.preserve,taskView.preserve);assert.deepEqual(view.taskView.unknowns,taskView.unknowns);
+ assert.deepEqual(run,before);
+});
 const contract=mergeContract(undefined,[{id:'R1',text:'Return 2.',sourceQuote:'Return 2.',evidenceKind:'behavior'}],request);
 function state():RunState {
  return {id:'fixture',root:'/records/fixture',revision:5,originalRequest:request,candidateId:'candidate',verificationId:'',verification:null,acceptanceContract:structuredClone(contract),stopConfirmed:true,status:'RUNNING',calls:[],history:[],deadline:2000,decisions:5,workCalls:1,limits:{decisions:24,work:12},taskView:{requirements:contract.requirements,preserve:['Do not mutate input'],unknowns:['External API unavailable'],nextWork:[]}};

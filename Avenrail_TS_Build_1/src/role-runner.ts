@@ -1,3 +1,5 @@
+import {codexOutput} from './executors/output.js';
+import {unwrapDecisionOutput} from './decision-schema.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { atomic } from './run.js';
@@ -43,7 +45,7 @@ export async function prepareRoleCall(input: RolePreparation) {
     }
     const scratch = path.join(work, 'model-scratch', String(index));
     await fs.mkdir(scratch, { recursive: true });
-    const request = { work: modelWork, dir, prompt: role === 'verifier' ? prompt + `\nPLAN TRANSPORT: Write the FULL plan JSON matching this schema ${JSON.stringify(planSchema)} to the fixed writable scratch file ${path.join(scratch, 'plan.json')}. This scratch is already authorized; candidate source remains read-only. Do not execute checks. You may use scripts solely to construct/edit JSON here and may copy/edit prior plans or UNACCEPTED_DRAFT artifacts from recorded read-only paths. Review a same-candidate draft before confirming it; draft existence is never acceptance evidence. All checks including semantic checks MUST have positive timeoutMs, nonempty id and sourceRefs, full schema fields and exact required sourceQuote. Group related semantic requirements instead of redundant model calls. Preserve every original requirement. You need not read unrelated prior runs or generate a fresh harness when a matching draft can be reviewed and corrected. Do not repeat the plan in messages. Your final response MUST be only {"planFile":"plan.json"}. The runtime seals the actual file before running checks.` : prompt, sandbox, threadId, readRoots: sandbox === 'read-only' ? [root] : [], scratch: sandbox === 'read-only' ? scratch : undefined, scoped: true, loopback: role === 'executor', schema: schemaFile, deadline: Math.min(deadline, Date.now() + (1000 * (role === 'executor' ? roleSeconds.executor : role.startsWith('controller') ? roleSeconds.controller : roleSeconds.verifier))), signal: signal };
+    const request = { work: modelWork, dir, prompt: role === 'verifier' ? prompt + `\nPLAN TRANSPORT: Write the FULL plan JSON matching this schema ${JSON.stringify(planSchema)} to the fixed writable scratch file ${path.join(scratch, 'plan.json')}. This scratch is already authorized; candidate source remains read-only. With argv-only tools, write the serialized plan JSON as DATA: use argv [${JSON.stringify(process.execPath)}, "-e", ${JSON.stringify('require("fs").writeFileSync(process.argv[1],process.argv[2])')}, ${JSON.stringify(path.join(scratch, 'plan.json'))}, <the complete serialized plan JSON string>]. Do not embed the plan or its check program strings inside another JavaScript string literal or a shell command; that adds escaping layers and can corrupt regexes and quotes. Do not execute checks. You may use scripts solely to construct/edit JSON here and may copy/edit prior plans or UNACCEPTED_DRAFT artifacts from recorded read-only paths. Review a same-candidate draft before confirming it; draft existence is never acceptance evidence. All checks including semantic checks MUST have positive timeoutMs, nonempty id and sourceRefs, full schema fields and exact required sourceQuote. Group related semantic requirements instead of redundant model calls. Preserve every original requirement. You need not read unrelated prior runs or generate a fresh harness when a matching draft can be reviewed and corrected. Do not repeat the plan in messages. Your final response MUST be only {"planFile":"plan.json"}. The runtime seals the actual file before running checks.` : prompt, sandbox, threadId, readRoots: sandbox === 'read-only' ? [root] : [], scratch: sandbox === 'read-only' ? scratch : undefined, scoped: true, loopback: role === 'executor', schema: schemaFile, deadline: Math.min(deadline, Date.now() + (1000 * (role === 'executor' ? roleSeconds.executor : role.startsWith('controller') ? roleSeconds.controller : roleSeconds.verifier))), signal: signal };
     return { dir, modelWork, scratch, role, request };
 }
 export type PreparedRole = Awaited<ReturnType<typeof prepareRoleCall>>;
@@ -60,15 +62,14 @@ export async function collectRoleDraft(prepared: PreparedRole, r: any, candidate
         catch { }
     }
 }
-export async function readRoleOutput(prepared: PreparedRole) {
+export async function readRoleOutput(prepared: PreparedRole, normalizedMessage?: string) {
     const { role, scratch, dir } = prepared;
-    const raw = await fs.readFile(path.join(dir, 'stdout.jsonl'), 'utf8');
-    const messages = raw.trim().split('\n').map(l => JSON.parse(l)).filter(e => e.type === 'item.completed' && e.item?.type === 'agent_message');
-    const finalMessage = messages.at(-1)?.item.text ?? '';
+    // Optional fallback preserves the existing internal helper API; new backends supply normalized output.
+    const finalMessage = normalizedMessage ?? codexOutput(await fs.readFile(path.join(dir, 'stdout.jsonl'), 'utf8'));
     if (role === 'verifier') {
         const plan = await readPlanArtifact(scratch, JSON.parse(finalMessage));
         await fs.writeFile(path.join(dir, 'plan-artifact.json'), plan, { flag: 'wx' });
         return plan;
     }
-    return finalMessage;
+    return role.startsWith('controller')?unwrapDecisionOutput(finalMessage):finalMessage;
 }
