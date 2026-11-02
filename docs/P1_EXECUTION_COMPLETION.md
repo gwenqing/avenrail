@@ -113,3 +113,11 @@ node --import tsx scripts/p1-native-smoke.ts --run-native --executor both
 - Claude CLI 仍不可用，未执行真实 Claude 参数解析/模型调用；未验证 macOS、真实模型双后端任务、HTTP/浏览器、原生取消/恢复。查询该提交未返回 PR workflow run，不能声称远端 CI 已绿。
 
 结论：完整构建、180 项正式自动化测试及定向严格类型检查门槛已通过。可以进入受支持机器的原生验收；原生验证仍阻塞，PR 保持 Draft，不具备发布验收结论。
+
+## 本机合并前复核（2026-11-02）
+
+macOS / Node v24.22.0；使用仓库锁定依赖（npm ci --offline 成功，依赖与锁文件未修改）。完整 npm run build PASS，完整 npm test **181/181 PASS**，无失败、跳过或取消。涉及 loopback 的测试在允许本机监听的环境执行。
+
+继承 P0/P1 的目录初始化和占位需求迁移修复；使用真实持久化语义的 fixture 复核全部主循环路径。
+
+上述完整回归仍包含显式模型与隔离替身，不代替真实模型端到端验证。真实运行记录保存在本机独立审查目录，未提交业务源码、模型日志或认证信息。
