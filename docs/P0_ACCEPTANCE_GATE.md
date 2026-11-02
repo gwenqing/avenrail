@@ -54,3 +54,11 @@ node --import tsx --test tests/acceptance.test.ts tests/next-acceptance.test.ts 
 ```
 
 随后分别运行一项普通 CLI 需求和一项仅设计需求，检查实际 `acceptance/`、封存计划、观察、最终报告中的 ID/摘要绑定；再运行一项陌生任务验证模型能产生新增字段。真实模型结果在执行前保持 NOT_RUN。合并前不把替身场景标为产品自主 SUCCESS。
+
+## 本机合并前复核（2026-11-02）
+
+macOS / Node v24.22.0；使用仓库锁定依赖（npm ci --offline 成功，依赖与锁文件未修改）。完整 npm run build PASS，完整 npm test **57/57 PASS**，无失败、跳过或取消。涉及 loopback 的测试在允许本机监听的环境执行。
+
+修复 acceptance 目录未创建导致真实任务无法登记契约的问题。主循环 fixture 的持久化现在与真实 atomic 一样不自动创建父目录，防止替身掩盖目录缺失。明确 synthetic original 占位项不参与迁移，并新增可操作拒绝信息及回归。
+
+上述完整回归仍包含显式模型与隔离替身，不代替真实模型端到端验证。真实运行记录保存在本机独立审查目录，未提交业务源码、模型日志或认证信息。
