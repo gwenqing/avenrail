@@ -14,10 +14,12 @@ const args=process.argv.slice(2),option=(name:string,fallback:string)=>{
 if(!args.includes('--run-native'))throw Error('This script calls real models. Add --run-native after reading the source.');
 const selected=option('executor','both'),engines:BackendId[]=selected==='both'?['codex','claude']:[backendId(selected)];
 const seconds=Number(option('max-seconds','1200'));if(!Number.isFinite(seconds)||seconds<=0)throw Error('Invalid max-seconds');
+const roleSeconds={controller:Number(option('controller-seconds','90')),executor:Number(option('executor-seconds','600')),verifier:Number(option('verifier-seconds','180'))};
+if(Object.values(roleSeconds).some(value=>!Number.isFinite(value)||value<=0))throw Error('Invalid role time limit');
 const output=path.resolve(option('output',path.join(productRoot,'runtime-data','native-smoke-'+new Date().toISOString().replace(/[:.]/g,'-'))));
 await fs.mkdir(path.dirname(output),{recursive:true});
 await fs.mkdir(output,{recursive:false});
-const report:any={startedAt:Date.now(),kind:'EXPLICIT_NATIVE_SMOKE',scope:'New library and existing-repository repair; independent commands use native isolation. Not a broad success-rate benchmark.',runs:[],cost:'UNKNOWN'};
+const report:any={startedAt:Date.now(),kind:'EXPLICIT_NATIVE_SMOKE',scope:'New library and existing-repository repair; independent commands use native isolation. Not a broad success-rate benchmark.',parameters:{maxSeconds:seconds,roleSeconds},runs:[],cost:'UNKNOWN'};
 for(const executor of engines){
  for(const kind of ['new','repair'] as const){
   const taskRoot=path.join(output,executor+'-'+kind);await fs.mkdir(taskRoot);
@@ -30,7 +32,7 @@ for(const executor of engines){
   const prompt='Deliver index.mjs exporting sum(values), which sums a finite numeric array, returns 0 for an empty array and leaves its input unchanged. No third-party dependencies. Include usage instructions and actually verify positive, negative, empty and unchanged-input cases.'+(repo?' Fix the existing implementation; preserve keep.txt exactly.':' Create a new library.');
   const row:any={executor,kind,prompt,startedAt:Date.now()};report.runs.push(row);
   try{
-   const state=await runNext({executor,prompt,repo,maxSeconds:seconds,dataDir:path.join(taskRoot,'records')});
+   const state=await runNext({executor,prompt,repo,maxSeconds:seconds,roleSeconds,dataDir:path.join(taskRoot,'records')});
    Object.assign(row,{status:state.status,runRoot:state.root,modelCalls:state.calls.length,cost:state.cost,delivery:state.delivery});
    if(state.status!=='SUCCESS')throw Error('Product did not sign SUCCESS: '+state.status);
    const work=await fs.mkdtemp('/private/tmp/avenrail-native-smoke-');let stopped=true;
