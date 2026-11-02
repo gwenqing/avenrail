@@ -24,7 +24,8 @@ export function selectBackendState(state:any,backend:BackendId,resuming:boolean,
   if(resuming && (state.executorBackend??'codex')!==backend){
     if(state.stopConfirmed!==true)throw Error('Cannot switch backend before writer stop is confirmed');
     state.backendChanges??=[];
-    state.backendChanges.push({at:Date.now(),from:state.executorBackend??'codex',to:backend});
+    state.backendChanges.push({at:Date.now(),from:state.executorBackend??'codex',to:backend,
+      invalidatedVerificationId:state.verificationId??'',reason:'Backend switch requires fresh verification and backend-scoped sessions'});
     delete state.executorThread;delete state.executorSession;
     invalidateVerification();
   }

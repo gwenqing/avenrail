@@ -140,3 +140,13 @@ test('recorded calls retain session identity but never infer task success from G
  assert.equal(s.executorThread,'session');assert.equal(s.status,'RUNNING');assert.equal(s.verification,null);
  store.recordCall('controller',{status:'GENERATED'});assert.equal(s.stopConfirmed,false);
 });
+
+// Native switch regression: the resumed Controller mistook historical PASS for completed delivery.
+test('context explains invalidated verification after backend switch without deleting historical PASS',()=>{
+ const s=state();s.executorBackend='claude';s.backendChanges=[{at:1,from:'codex',to:'claude',invalidatedVerificationId:'old-pass'}];s.resumptions=[{at:2,remainingMs:1000}];
+ s.history=[{revision:1,decision:{kind:'verify'},result:{status:'PASS',verificationId:'old-pass'}}];
+ const before=structuredClone(s),view=buildDecisionContext(s,{files:{}},'/facts',0);
+ assert.equal(view.verification,null);assert.equal(view.verificationId,'');assert.deepEqual(view.continuity.backendChanges,s.backendChanges);assert.deepEqual(view.continuity.resumptions,s.resumptions);
+ assert.equal(view.continuity.executorBackend,'claude');assert.match(view.continuity.verificationPolicy,/Historical PASS reports are not delivery authorization/);
+ assert.equal(view.recentHistory[0].result?.status,'PASS');assert.deepEqual(s,before);
+});
