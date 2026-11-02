@@ -35,8 +35,9 @@ if(args.includes('--worker')){
   const second=await engine.execute({work,dir:path.join(output,'second'),threadId:first.threadId,prompt:'Continue the same task session. Read project/note.txt, verify it contains exactly FIRST, then change it to exactly SECOND. Return SESSION_RESUME_OK only after actually verifying the new content.',scoped:true,sandbox:'workspace-write',deadline:Date.now()+300000,signal});report.second=second;
   assert.equal(second.status,'GENERATED');assert.equal(second.stopConfirmed,true);assert.equal(second.threadId,first.threadId);assert.ok(second.outputMessage?.includes('SESSION_RESUME_OK'));assert.equal(await fs.readFile(path.join(work,'project/note.txt'),'utf8'),'SECOND');
  }else if(kind==='web'||kind==='http'){
-  const state=await runNext({prompt:kind==='web'?webPrompt:httpPrompt,executor,resumeId:opt('resume')||undefined,dataDir:opt('data',path.join(output,'records')),maxSeconds:seconds,roleSeconds});
-  Object.assign(report,{taskStatus:state.status,runRoot:state.root,delivery:state.delivery,modelCalls:state.calls.length});await persist();assert.equal(state.status,'SUCCESS');assert.equal(state.stopConfirmed,true);
+  report.seedRepo=opt('repo')||undefined;
+  const state=await runNext({prompt:kind==='web'?webPrompt:httpPrompt,executor,repo:report.seedRepo,resumeId:opt('resume')||undefined,dataDir:opt('data',path.join(output,'records')),maxSeconds:seconds,roleSeconds});
+  Object.assign(report,{taskStatus:state.status,runRoot:state.root,delivery:state.delivery,inputRepo:state.repo,modelCalls:state.calls.length});await persist();assert.equal(state.status,'SUCCESS');assert.equal(state.stopConfirmed,true);
   const work=await fs.mkdtemp('/private/tmp/avenrail-web-native-');report.independentWork=work;await fs.cp(path.join(state.delivery,'source'),path.join(work,'project'),{recursive:true});let stopped=true;
   const independentDeadline=Date.now()+180000;
   const context={work,signal:new AbortController().signal,deadline:()=>independentDeadline,onStop:(v:boolean)=>{stopped=v;}};
