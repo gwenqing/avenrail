@@ -89,13 +89,18 @@ export function bindPlanSchema(base:any, contract:AcceptanceContract) {
 }
 
 /** Reviewers choose verdicts and cite evidence, not immutable requirement metadata. */
-export function bindCoverageSchema(base:any, contract:AcceptanceContract) {
+export function bindCoverageSchema(base:any, contract:AcceptanceContract, plan?:any) {
  const schema=structuredClone(base),row=schema.properties.requirements.items;
  schema.properties.requirements.items={anyOf:contract.requirements.map(requirement=>{
   const variant=structuredClone(row);
   variant.properties.requirementId={type:'string',enum:[requirement.id]};
   variant.properties.sourceQuote={type:'string',enum:[requirement.sourceQuote]};
   variant.properties.method={type:'string',enum:[requirement.evidenceKind==='semantic'?'semantic':'machine']};
+  if(plan){
+   const allowed=plan.checks.filter((check:any)=>check.required===true&&check.evidenceKind===requirement.evidenceKind&&check.requirementIds.includes(requirement.id)).map((check:any)=>check.id);
+   if(!allowed.length)throw Error('No sealed required check for coverage requirement: '+requirement.id);
+   variant.properties.checkIds={type:'array',items:{type:'string',enum:allowed}};
+  }
   return variant;
  })};
  return schema;
