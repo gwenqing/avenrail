@@ -11,6 +11,7 @@ function observation(o:any) {
   return {check:o.check,status:o.status,required:o.required,method:o.method,requirementIds:o.requirementIds,
     candidateId:o.candidateId,verificationId:o.verificationId,sourceQuote:o.sourceQuote,
     stdout:excerpt(o.stdout),stderr:excerpt(o.stderr),error:excerpt(o.error),
+    services:list(o.services).map(s=>({ready:s.ready,closed:s.closed,pid:s.pid,cleanup:{exit:s.cleanup?.exit,timedOut:s.cleanup?.timedOut,stdoutTail:excerpt(s.cleanup?.stdout,12000),stderrTail:excerpt(s.cleanup?.stderr,4000),stdoutFile:s.cleanup?.stdoutFile,stderrFile:s.cleanup?.stderrFile}})),
     stdoutFile:o.stdoutFile,stderrFile:o.stderrFile,rawRef:o.rawRef};
 }
 function resultView(result:any) {
