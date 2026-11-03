@@ -150,3 +150,9 @@ test('context explains invalidated verification after backend switch without del
  assert.equal(view.continuity.executorBackend,'claude');assert.match(view.continuity.verificationPolicy,/Historical PASS reports are not delivery authorization/);
  assert.equal(view.recentHistory[0].result?.status,'PASS');assert.deepEqual(s,before);
 });
+
+test('resumed controller sees actual runtime source transitions while prior errors remain',()=>{
+ const s=state();s.productVersions=[{id:'oldest',revision:0},{id:'before-fix',revision:2},{id:'current',revision:5}];s.history=[{revision:2,decision:{kind:'finalize'},result:{error:'Previous internal gate diagnostic'}}];
+ const before=structuredClone(s),view=buildDecisionContext(s,{files:{}},'/facts',0);
+ assert.deepEqual(view.continuity.runtimeVersions,s.productVersions.slice(-2));assert.ok(view.historicalIssues.some(issue=>issue.error==='Previous internal gate diagnostic'));assert.match(view.continuity.runtimeVersionPolicy,/does not prove a fix/);assert.deepEqual(s,before);
+});

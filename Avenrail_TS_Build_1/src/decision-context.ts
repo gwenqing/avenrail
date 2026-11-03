@@ -65,6 +65,8 @@ export function buildDecisionContext(state:any, facts:any, factsRef:string, now=
     candidateId:state.candidateId,verificationId:state.verificationId,
     continuity:{executorBackend:state.executorBackend ?? 'codex',
       backendChanges:list(state.backendChanges),resumptions:list(state.resumptions),
+      runtimeVersions:list(state.productVersions).slice(-2),
+      runtimeVersionPolicy:'A changed runtime source version permits seeking a fresh observation of prior internal format/gate errors through normal decisions. It does not prove a fix, clear failures, authorize retries of unknown side effects, or waive any gate.',
       verificationPolicy:'Only current verification is eligible. Historical PASS reports are not delivery authorization. A backend switch clears current verification and sessions; verify the candidate again before finalize. stop abandons the task and never delivers it.'},
     verification:v ? {candidateId:v.candidateId,verificationId:v.verificationId,status:v.status,
       contractDigest:v.contractDigest,planDigest:v.planDigest,planRef:v.planRef,
