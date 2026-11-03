@@ -62,6 +62,7 @@ export function acceptancePlanSchema(base:any) {
  schema.required.push('contractDigest');
  schema.properties.contractDigest = {type:'string'};
  const check = schema.properties.checks.items;
+ check.properties.sourceRefs={type:'array',minItems:1,uniqueItems:true,items:{type:'string',minLength:1}};
  check.required.push('requirementIds','evidenceKind','assertion');
  Object.assign(check.properties, {
   requirementIds:{type:'array',items:{type:'string'}}, evidenceKind:{enum:kinds},
@@ -80,6 +81,7 @@ export function bindPlanSchema(base:any, contract:AcceptanceContract) {
   const variant=structuredClone(check);
   variant.properties.evidenceKind={type:'string',enum:[kind]};
   variant.properties.requirementIds={type:'array',items:{type:'string',enum:allowed}};
+  variant.properties.sourceQuote={type:'string',description:'Copy one contiguous exact substring of the original request. Never concatenate nonadjacent clauses. For a grouped check a single relevant registered quote suffices; requirementIds bind all covered requirements. Valid registered examples: '+JSON.stringify(contract.requirements.filter(r=>r.evidenceKind===kind).map(r=>r.sourceQuote))};
   variant.properties.method={type:'string',enum:kind==='semantic'?['semantic']:kind==='artifact'?['command']:['command','http','browser']};
   return [variant];
  })};
@@ -87,13 +89,22 @@ export function bindPlanSchema(base:any, contract:AcceptanceContract) {
 }
 
 /** Reviewers choose verdicts and cite evidence, not immutable requirement metadata. */
-export function bindCoverageSchema(base:any, contract:AcceptanceContract) {
+export function coverageCheckBindings(contract:AcceptanceContract,plan:any):Record<string,string[]> {
+ return Object.fromEntries(contract.requirements.map(requirement=>{
+  const allowed=plan.checks.filter((check:any)=>check.required===true&&check.evidenceKind===requirement.evidenceKind&&check.requirementIds.includes(requirement.id)).map((check:any)=>check.id);
+  if(!allowed.length)throw Error('No sealed required check for coverage requirement: '+requirement.id);
+  return [requirement.id,allowed];
+ }));
+}
+export function bindCoverageSchema(base:any, contract:AcceptanceContract, plan?:any) {
  const schema=structuredClone(base),row=schema.properties.requirements.items;
+ const bindings=plan?coverageCheckBindings(contract,plan):undefined;
  schema.properties.requirements.items={anyOf:contract.requirements.map(requirement=>{
   const variant=structuredClone(row);
   variant.properties.requirementId={type:'string',enum:[requirement.id]};
   variant.properties.sourceQuote={type:'string',enum:[requirement.sourceQuote]};
   variant.properties.method={type:'string',enum:[requirement.evidenceKind==='semantic'?'semantic':'machine']};
+  if(bindings)variant.properties.checkIds={type:'array',items:{type:'string',enum:bindings[requirement.id]}};
   return variant;
  })};
  return schema;
@@ -122,13 +133,20 @@ export function validatePlan(plan:any, contract:AcceptanceContract, original:str
  const known = new Map(contract.requirements.map(r => [r.id,r]));
  const covered = new Set<string>(), checks = new Set<string>();
  for (const c of plan.checks) {
-  if (!record(c) || !text(c.id) || checks.has(c.id) || !ids(c.requirementIds) || !kinds.includes(c.evidenceKind) ||
-      typeof c.required !== 'boolean' || !['command','http','browser','semantic'].includes(c.method) ||
-      !ids(c.sourceRefs) || !text(c.sourceQuote) || !original.includes(c.sourceQuote) ||
-      !Number.isFinite(c.timeoutMs) || c.timeoutMs <= 0 || !record(c.assertion) ||
-      !text(c.assertion.subject) || !text(c.assertion.exercise) || !text(c.assertion.expected)) {
-   throw Error('Invalid verification evidence specification: '+String(c?.id));
-  }
+  if(record(c)&&text(c.sourceQuote)&&!original.includes(c.sourceQuote))
+   throw Error('Unmatched check sourceQuote: '+String(c.id)+'; received '+JSON.stringify(c.sourceQuote)+'. Quote one contiguous exact substring of the original request; do not concatenate fragments across omitted clauses. A grouped check may quote one relevant original clause; requirementIds carry its full coverage.');
+  if(!record(c))throw Error('Invalid verification evidence specification: check must be an object');
+  const invalid=Object.entries({
+   'id (nonempty and unique)':text(c.id)&&!checks.has(c.id),
+   'requirementIds (nonempty unique registered IDs)':ids(c.requirementIds),
+   'evidenceKind':kinds.includes(c.evidenceKind),'required (boolean)':typeof c.required==='boolean',
+   'method':['command','http','browser','semantic'].includes(c.method),
+   'sourceRefs (nonempty unique source path strings)':ids(c.sourceRefs),
+   'sourceQuote (exact original substring)':text(c.sourceQuote)&&original.includes(c.sourceQuote),
+   'timeoutMs (positive finite number)':Number.isFinite(c.timeoutMs)&&c.timeoutMs>0,
+   'assertion (nonempty subject/exercise/expected)':record(c.assertion)&&text(c.assertion.subject)&&text(c.assertion.exercise)&&text(c.assertion.expected),
+  }).filter(([,valid])=>!valid).map(([field])=>field);
+  if(invalid.length)throw Error('Invalid verification evidence specification: '+String(c.id)+'; repair fields: '+invalid.join(', ')+'. Preserve all original business assertions.');
   checks.add(c.id);
   if ((c.evidenceKind === 'semantic') !== (c.method === 'semantic')) throw Error('Evidence kind/method mismatch: '+c.id);
   if (c.evidenceKind === 'artifact' && c.method !== 'command') throw Error('Artifact evidence requires an actual command: '+c.id);

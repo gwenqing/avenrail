@@ -127,3 +127,9 @@ test('absolute paths to old run work prevent plan reuse without invalidating the
  assert.equal(record.reusable,false);assert.ok(record.reuseBlockers.length);assert.ok(validatePlan(plan,input.contract,input.original));
  await assert.rejects(()=>loadReusablePlan({...input,records:[record]}));
 }));
+
+test('backend switch records which PASS was invalidated before clearing it',()=>{
+ const s:any={executorBackend:'codex',executorSession:{backend:'codex',id:'session'},executorThread:'session',verificationId:'old-pass',verification:{status:'PASS'},stopConfirmed:true};
+ selectBackendState(s,'claude',true,()=>{s.verificationId='';s.verification=null;});
+ assert.equal(s.backendChanges[0].invalidatedVerificationId,'old-pass');assert.equal(s.verificationId,'');assert.equal(s.verification,null);assert.equal(s.executorSession,undefined);assert.equal(s.executorThread,undefined);
+});

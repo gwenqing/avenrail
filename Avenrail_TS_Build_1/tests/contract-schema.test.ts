@@ -61,3 +61,26 @@ test('coverage generation fixes identity and evidence floor while retaining FAIL
  assert.equal(admits(row,{requirementId:'design',sourceQuote:'Design',method:'semantic',verdict:'FAIL'}),true);
  assert.deepEqual(coverageSchema,before);
 });
+
+test('plan quote guidance offers valid registered clauses without excluding other exact substrings',()=>{
+ const bound=bindPlanSchema(acceptancePlanSchema(planSchema),contract);
+ for(const variant of bound.properties.checks.items.anyOf){
+  const quote=variant.properties.sourceQuote;assert.equal(quote.enum,undefined);assert.match(quote.description,/Never concatenate nonadjacent clauses/);
+  for(const requirement of contract.requirements.filter(r=>r.evidenceKind===variant.properties.evidenceKind.enum[0]))assert.ok(quote.description.includes(JSON.stringify(requirement.sourceQuote)));
+ }
+});
+
+test('coverage check IDs are limited to actual sealed mappings, while honest negative rows remain possible',()=>{
+ const plan={checks:[
+  {id:'browser',required:true,evidenceKind:'behavior',requirementIds:['run']},
+  {id:'doc-check',required:true,evidenceKind:'artifact',requirementIds:['doc']},
+  {id:'optional-doc',required:false,evidenceKind:'artifact',requirementIds:['doc']},
+  {id:'review',required:true,evidenceKind:'semantic',requirementIds:['design']},
+ ]};
+ const bound=bindCoverageSchema(coverageSchema,contract,plan).properties.requirements.items;
+ assert.equal(admits(bound,{requirementId:'doc',checkIds:['doc-check'],verdict:'PASS'}),true);
+ assert.equal(admits(bound,{requirementId:'doc',checkIds:['doc-check','browser'],verdict:'PASS'}),false);
+ assert.equal(admits(bound,{requirementId:'doc',checkIds:['optional-doc'],verdict:'PASS'}),false);
+ for(const verdict of ['FAIL','INCONCLUSIVE'])assert.equal(admits(bound,{requirementId:'doc',checkIds:[],verdict}),true);
+ assert.throws(()=>bindCoverageSchema(coverageSchema,contract,{checks:[]}),/No sealed required check/);
+});
