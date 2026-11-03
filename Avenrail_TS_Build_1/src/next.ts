@@ -1,3 +1,4 @@
+import {resolveRoleSeconds,legacyRoleSeconds,applyRoleSeconds,describeRoleFailure,type RoleSeconds} from './role-limits.js';
 import {decisionSchema as schema,decisionOutputSchema} from './decision-schema.js';
 import {validateFollowUpDecision,scheduleFollowUp,consumeFollowUp} from './follow-up.js';
 import {reusePlanSchema,planEnvironment} from './plan-reuse.js';
@@ -38,11 +39,7 @@ export async function runNext(input: {
     maxWork?: number;
     resumeId?: string;
     dataDir?: string;
-    roleSeconds?: {
-        controller: number;
-        executor: number;
-        verifier: number;
-    };
+    roleSeconds?: Partial<RoleSeconds>;
     wrapCommand?: (run: CommandRunner) => CommandRunner;
     wrapPlan?: (plan: any) => any;
     followUps?: boolean;
@@ -65,11 +62,12 @@ export async function runNext(input: {
     const prior = input.resumeId ? JSON.parse(await fs.readFile(path.join(root, 'run.json'), 'utf8')) : undefined;
     if (prior && (!prior.stopConfirmed || prior.status === 'RUNNING' || ['SUCCESS'].includes(prior.status)))
         throw Error('Resume requires a confirmed stopped non-final checkpoint');
+    const resolvedLimits=resolveRoleSeconds(prior?{...legacyRoleSeconds,...prior.limits?.roleSeconds}:undefined,input.roleSeconds);
     const engine = getBackend(backendId(input.executor ?? prior?.executorBackend ?? 'codex'));
     const abort = new AbortController(), cancel = () => abort.abort();
     process.once('SIGINT', cancel);
     process.once('SIGTERM', cancel);
-    const state: any = prior ?? { id, mode: 'next', status: 'RUNNING', root, originalRequest: input.prompt, revision: 0, candidateId: '', verificationId: '', history: [], calls: [], startedAt: Date.now(), deadline: Date.now() + input.maxSeconds * 1000, cost: 'UNKNOWN', stopConfirmed: true, decisions: 0, workCalls: 0, limits: { decisions: input.maxDecisions ?? 24, work: input.maxWork ?? 12, roleSeconds: input.roleSeconds ?? { controller: 90, executor: 600, verifier: 180 } } };
+    const state: any = prior ?? { id, mode: 'next', status: 'RUNNING', root, originalRequest: input.prompt, revision: 0, candidateId: '', verificationId: '', history: [], calls: [], startedAt: Date.now(), deadline: Date.now() + input.maxSeconds * 1000, cost: 'UNKNOWN', stopConfirmed: true, decisions: 0, workCalls: 0, limits: { decisions: input.maxDecisions ?? 24, work: input.maxWork ?? 12, roleSeconds: resolvedLimits } };
     const work = prior ? await fs.realpath(state.work) : await fs.mkdtemp('/private/tmp/avenrail-next-');
     if (prior && !work.startsWith('/private/tmp/avenrail-next-'))
         throw Error('Invalid saved task workspace');
@@ -84,7 +82,7 @@ export async function runNext(input: {
         delete state.error;
     }
     state.status = 'RUNNING';
-    state.limits.roleSeconds ??= { controller: 90, executor: 600, verifier: 180 };
+    applyRoleSeconds(state,resolvedLimits,Boolean(prior));
     state.taskView ??= { requirements: [{ id: 'original', text: prompt, sourceQuote: prompt }], preserve: [], unknowns: [], nextWork: [] };
     const metrics = createRuntimeMetrics(state.metrics, state.calls.length);
     state.metrics = metrics.data;
@@ -118,10 +116,12 @@ export async function runNext(input: {
             state.stopConfirmed = false;
             await save();
             span.invoked = true;
+            console.log('Role '+role+': started; configured limit '+prepared.limitSeconds+'s, effective remaining '+Math.max(0,Math.ceil((prepared.request.deadline-Date.now())/1000))+'s.');
             const r = await engine.execute(prepared.request);
+            console.log('Role '+role+': '+r.status+'; evidence '+path.join(dir,'summary.json'));
             recordNativeUsage(span, r);
             await collectRoleDraft(prepared, r, state.candidateId);
-            store.recordCall(role, { ...r, dir });
+            store.recordCall(role, { ...r, dir, role, limitSeconds:prepared.limitSeconds,callDeadline:prepared.request.deadline });
             if (role === 'executor') {
                 if (r.threadId) state.executorSession = {backend:engine.id,id:r.threadId};
                 else {delete state.executorThread;delete state.executorSession;}
@@ -142,7 +142,8 @@ export async function runNext(input: {
                     await fs.cp(path.join(partial, 'source'), path.join(candidate, 'source'), { recursive: true });
                     await atomic(path.join(candidate, 'manifest.json'), { candidateId: state.candidateId, files: partialFiles, origin: 'confirmed-stopped-interrupted-executor', sourceCall: dir });
                 }
-                throw Error(JSON.stringify(r.failure ?? r));
+                state.lastRoleFailure=describeRoleFailure({role,status:r.status,limitSeconds:prepared.limitSeconds,callDeadline:prepared.request.deadline,totalDeadline:state.deadline,nativeFailure:r.failure,nativeError:r.error,rawRef:path.join(dir,'summary.json')});
+                throw Error(role+' '+r.status+' ['+state.lastRoleFailure.category+']: '+state.lastRoleFailure.necessaryCondition+' Evidence: '+state.lastRoleFailure.rawRef+' Native failure: '+JSON.stringify(r.failure??null));
             }
             const output = await readRoleOutput(prepared, r.outputMessage);
             span.outputBytes = Buffer.byteLength(output, 'utf8');

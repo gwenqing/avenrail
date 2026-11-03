@@ -138,8 +138,13 @@ npm run dev -- preview next-RUN_ID --max-seconds 600
 | `--max-seconds` | 本次任务总时间预算 | `1200` |
 | `--max-decisions` | 决策次数上限 | `24` |
 | `--max-work-segments` | 工作段上限 | `12` |
+| `--controller-seconds` | 单次控制器决策时限 | `300` |
+| `--executor-seconds` | 单次实现调用时限 | `600` |
+| `--verifier-seconds` | 单次验收、语义和覆盖审查时限 | `300` |
 
-需求使用 `--prompt` 或 `--task` 其中一种即可。使用自定义 `--data-dir` 后，查看、接续和预览也必须提供同一个目录。单个角色另有调用时限，总预算增大并不自动解除所有单调用限制。
+需求使用 `--prompt` 或 `--task` 其中一种即可。使用自定义 `--data-dir` 后，查看、接续和预览也必须提供同一个目录。单个角色另有调用时限，总预算增大不会改变单调用限制。上述三个角色时限也支持 `resume`；明确传入的值覆盖该角色的旧时限并留痕，不重置原截止时间、调用记录或计数。旧检查点未显式覆盖时保留原时限（旧默认 90/600/180 秒）。
+
+复杂任务可使用 `--controller-seconds 600 --executor-seconds 1200 --verifier-seconds 600`。每次调用实际仍受剩余总时间限制，启动和结束会打印角色、时限及原始证据位置。参见 [首轮控制器超时修复](docs/CONTROLLER_STARTUP_TIMEOUT.md)。
 
 `doctor` 可以进行真实模型、权限、续接和浏览器探测，会消耗模型用量并留下记录：
 

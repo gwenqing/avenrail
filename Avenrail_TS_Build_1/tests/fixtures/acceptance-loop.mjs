@@ -106,7 +106,7 @@ async function scenario(name){
   if(id==='node:module') stubs[id]=nodeModule;
   if(stubs[id]){const values=stubs[id];module=new vm.SyntheticModule(Object.keys(values),function(){for(const [key,value] of Object.entries(values))this.setExport(key,value);},{context});}
   else{
-   const allowed=['acceptance','coverage','plan-syntax','decision-schema','role-runner','verification','delivery','runtime-metrics','decision-context','run-store','follow-up','plan-reuse','executors/types','executors/output'];
+   const allowed=['role-limits','acceptance','coverage','plan-syntax','decision-schema','role-runner','verification','delivery','runtime-metrics','decision-context','run-store','follow-up','plan-reuse','executors/types','executors/output'];
    const name=id==='entry'?'next':allowed.find(name=>id==='./'+name+'.js');
    if(!name)throw Error('Unexpected module: '+id);
    const file=path.join(src,name+'.ts');const source=await fs.readFile(file,'utf8');
