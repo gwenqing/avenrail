@@ -78,6 +78,7 @@ export function buildDecisionContext(state:any, facts:any, factsRef:string, now=
     deadline:state.deadline,remainingMs:Math.max(0,state.deadline-now),limits:state.limits,
     decisions:state.decisions,controllerCalls:state.controllerCalls,workCalls:state.workCalls,
     repeatObservationCount:state.repeatObservationCount,executorThread:state.executorThread,
+    lastRoleFailure:state.lastRoleFailure,limitChanges:list(state.limitChanges),
     repo:state.repo,partial:state.partial,error:state.error,
     accessEvidence:state.accessEvidence,
     baseline:{rawRef:path.join(state.root,'baseline.json'),observationsRef:path.join(state.root,'baseline-observations.json')},

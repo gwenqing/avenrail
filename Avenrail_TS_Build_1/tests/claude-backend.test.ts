@@ -70,9 +70,12 @@ async function adapterCase(name:string,extra:any={}){
  const signal=new AbortController();let timer:NodeJS.Timeout|undefined;
  if(name==='cancel')timer=setTimeout(()=>signal.abort(),700);
  if(extra.schema){await fs.writeFile(path.join(root,'schema.json'),JSON.stringify({type:'object',properties:{ok:{type:'boolean'}},required:['ok']}));extra.schema=path.join(root,'schema.json');}
- const executable=fileURLToPath(new URL('./fixtures/claude-cli.mjs',import.meta.url));
- // Fixture is launched by shebang exactly as a CLI; no environment-variable production bypass.
- await fs.chmod(executable,0o755);
+ const fixture=fileURLToPath(new URL('./fixtures/claude-cli.mjs',import.meta.url));
+ // Pin the test CLI to the runner's Node, not whichever node happens to be on PATH.
+ // This wrapper is test-only; production has no environment-variable bypass.
+ const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
+ const executable=path.join(root,'fixture-cli');
+ await fs.writeFile(executable,'#!/bin/sh\nexec '+quote(process.execPath)+' '+quote(fixture)+' "$@"\n',{mode:0o700});
  try{
   const result=await executeClaude({work,dir,prompt:name==='cancel'?'FIXTURE_CANCEL':name==='malformed'?'FIXTURE_MALFORMED':name==='session-mismatch'?'FIXTURE_SESSION_MISMATCH':'fixture',scoped:true,sandbox:'workspace-write',deadline:Date.now()+8000,signal:signal.signal,...extra},{executable,createRunner:fixtureRunner});
   const exists=await fs.stat(path.join(work,'artifact.txt')).then(()=>true,()=>false);
