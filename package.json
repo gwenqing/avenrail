@@ -1,0 +1,27 @@
+{
+  "name": "avenrail",
+  "version": "0.2.0-dev.3-unified.20261109",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --import tsx src/cli/cli.ts",
+    "build": "tsc",
+    "start": "node lib/cli/cli.js",
+    "test": "node --import tsx --test --test-concurrency=1 tests/unit/*.test.ts tests/integration/*.test.ts",
+    "test:unit": "node --import tsx --test --test-concurrency=1 tests/unit/*.test.ts",
+    "test:integration": "node --import tsx --test --test-concurrency=1 tests/integration/*.test.ts",
+    "package": "node scripts/package.mjs",
+    "check:platform": "node scripts/check-platform.mjs"
+  },
+  "dependencies": {
+    "@types/node": "^26.6.6",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.3",
+    "playwright": "^1.64.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

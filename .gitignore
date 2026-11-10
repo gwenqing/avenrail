@@ -36,3 +36,8 @@ ACCEPTANCE_NEXT_RESULTS.json
 ACCEPTANCE_NEXT_COMPARISON.json
 HOLDOUT_REGISTRATION_NEXT.json
 RELEASE_NEXT_EVIDENCE.json
+
+# Local source history and independent retained mock project
+.local/
+web-ui-mock/node_modules/
+web-ui-mock/dist/

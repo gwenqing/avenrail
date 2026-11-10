@@ -1,0 +1,6 @@
+import React from 'react';
+import {ArrowRight, CheckCircle2} from 'lucide-react';
+export default function FlowGuide({onHome,onProjects,onTasks}){
+ const routes=[['从零完成一次交付',['工作台：提出需求','创建确认：目标与运行设置','任务详情：理解、实现、验收','交付文件：检查报告','成果预览或下载'],onHome],['让受阻任务继续',['任务详情：查看具体原因','追加时间 / 补充信息 / 检查环境','保留历史并恢复或排队','再次验收','完成交付'],onTasks],['持续改进已有项目',['项目空间：添加演示项目','项目详情：发起改进','任务详情：实现与验收','交付：核对基线并采用','基于交付发起下一轮'],onProjects]];
+ return <><h2>沿着用户的目标，走完每一步。</h2><p>选择一条路线体验。任务详情的“推进演示”和“模拟异常”可切换不同阶段与受阻场景。</p>{routes.map(([title,stages,run],i)=><section className="flow-route" key={title}><div className="flow-route-heading"><h3>{title}</h3><button className="secondary" onClick={run}>体验这条路径<ArrowRight size={14}/></button></div><ol>{stages.map((s,j)=><li key={s}><span>{j+1}</span>{s}</li>)}</ol></section>)}<h3>逐页面的责任</h3><div className="prd-table">{[['工作台','提出目标，找到当前任务和待处理事项'],['创建确认','核对需求、项目和运行设置；取消返回草稿'],['全部任务','搜索筛选；关闭详情后保留列表上下文'],['任务详情','进展、验收、文件、历史及原因对应的下一步'],['项目详情','项目任务、采用基线与新一轮改进'],['交付与预览','检查结果，模拟采用或继续改进'],['环境与设置','会话偏好、演示数据重置']].map(([p,d])=><div key={p}><strong>{p}</strong><span>{d}</span></div>)}</div><div className="inline-info"><CheckCircle2 size={16}/>所有执行、环境检查与采用均为 mock。基线不一致时，采用按钮禁用，并引导基于当前项目重新改进。</div></>
+}

@@ -1,0 +1,155 @@
+import {promises as fs} from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {getBackend} from '../backends/backend.js';
+import type {BackendId,NativeRequest} from '../backends/types.js';
+import {spawnSupervised} from '../runtime/process-scope.js';
+import {monitorOwned} from '../runtime/process.js';
+import {fileManifest,sameFiles} from '../workspace/project.js';
+import {runtimeRepairChanges} from './supervisor-policy.js';
+import {atomic} from './run.js';
+import {watchSupervisorCall} from './supervisor-watchdog.js';
+
+export const canonicalRuntime=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
+export type SupervisorAgentInput={
+    directory:string;work:string;readRoots:string[];prompt:string;schema:object;
+    model?:string|null;backend:BackendId;deadline:number;signal:AbortSignal;write?:boolean;
+    stallMs?:number;maxMs?:number;
+};
+export async function supervisorAgent(input:SupervisorAgentInput) {
+    await fs.mkdir(input.directory,{recursive:true});
+    await fs.mkdir(input.work,{recursive:true});
+    const schema=path.join(input.directory,'schema.json');
+    await atomic(schema,input.schema);
+    const request:NativeRequest={work:input.work,dir:input.directory,prompt:input.prompt,
+        model:input.model??undefined,deadline:input.deadline,signal:input.signal,
+        sandbox:input.write?'workspace-write':'read-only',readRoots:input.readRoots,
+        scoped:true,schema};
+    const backend=getBackend(input.backend),attempts=[];
+    // Retry a stopped, read-only transport failure once. Writes are never
+    // retried here, and authorization/quota/protocol failures are not retries.
+    for(let attempt=1;attempt<=2;attempt++){
+        input.signal.throwIfAborted();
+        const dir=attempt===1?input.directory:path.join(input.directory,'retry-'+attempt);
+        const {result,reason,receipt}=await watchSupervisorCall({...request,dir},r=>backend.execute(r),
+            {stallMs:input.stallMs??900000,maxMs:input.maxMs??2700000});
+        const category=(result.failure as {category?:string}|undefined)?.category;
+        attempts.push({attempt,directory:dir,status:result.status,category,reason,receipt,stopConfirmed:result.stopConfirmed});
+        await atomic(path.join(input.directory,'attempts.json'),attempts);
+        if(!reason&&result.status==='GENERATED')return JSON.parse(result.outputMessage??'');
+        const retryable=reason==='execution-stall'||reason==='call-deadline'||category==='NETWORK';
+        if(attempt===1&&!input.write&&retryable&&Date.now()<input.deadline)continue;
+        throw Error('Supervisor model '+(reason??category??result.status)+'; inspect '+receipt);
+    }
+    throw Error('Supervisor retry limit reached');
+}
+
+/** A candidate runtime is private to this supervised task. The installed runtime is read-only. */
+export async function copySupervisorRuntime(source:string,destination:string) {
+    await fs.mkdir(destination,{recursive:true});
+    for(const entry of ['src','tests','scripts','package.json','package-lock.json','tsconfig.json']) {
+        await fs.cp(path.join(source,entry),path.join(destination,entry),{recursive:true,
+            filter:async file=>{
+                if((await fs.lstat(file)).isSymbolicLink())throw Error('Runtime source contains a symbolic link: '+file);
+                return true;
+            }});
+    }
+    const dependencies=await fs.realpath(path.join(source,'node_modules'));
+    await fs.symlink(dependencies,path.join(destination,'node_modules'),'dir');
+}
+
+export async function runtimeDependencies(runtime:string,expected?:string) {
+    const link=path.join(runtime,'node_modules');
+    if(!(await fs.lstat(link)).isSymbolicLink())throw Error('Runtime dependencies must retain their trusted read-only link');
+    const actual=await fs.realpath(link);
+    if(expected&&actual!==expected)throw Error('Runtime dependency link changed');
+    return actual;
+}
+
+export async function repairSupervisorRuntime(input:{
+    source:string;directory:string;runRoot?:string;diagnosis:string;model?:string|null;
+    backend:BackendId;deadline:number;signal:AbortSignal;additionalReadRoots?:string[];stallMs?:number;maxMs?:number;
+}) {
+    const runtime=path.join(input.directory,'runtime');
+    await copySupervisorRuntime(input.source,runtime);
+    const dependencies=await runtimeDependencies(runtime);
+    const before=await fileManifest(runtime);
+    const roots=[input.source,...input.runRoot?[input.runRoot]:[],...input.additionalReadRoots??[]];
+    const result=await supervisorAgent({directory:path.join(input.directory,'repair'),work:runtime,readRoots:roots,
+        model:input.model,backend:input.backend,deadline:input.deadline,signal:input.signal,write:true,stallMs:input.stallMs,maxMs:input.maxMs,
+        schema:{type:'object',additionalProperties:false,required:['summary','evidencePaths'],
+            properties:{summary:{type:'string'},evidencePaths:{type:'array',items:{type:'string'}}}},
+        prompt:`Repair the Avenrail runtime defect supported by these observations: ${input.diagnosis}.
+You may edit the isolated runtime in your current directory. Inspect original source and run records read-only.
+Do not change the requested application, control records, original task scope, success criteria, evidence or recorded results.
+Enforcement files, supervisor modules, existing tests, package files and process/credential boundaries are protected.
+Change orchestration or transport code only. New regression tests may use tests/integration/supervisor-regression-NAME.test.ts.
+Preserve actual command/browser execution, independent coverage and publication gates. Never bypass failures.
+Do not start services, access credentials, install packages or replay task operations. The platform runs the existing build and test suite.
+Return the repair summary in Simplified Chinese and exact source paths supporting it.`});
+    const after=await fileManifest(runtime);
+    await runtimeDependencies(runtime,dependencies);
+    const changed=runtimeRepairChanges(before,after);
+    const review=await supervisorAgent({directory:path.join(input.directory,'review'),
+        work:path.join(input.directory,'review-work'),readRoots:[...roots,runtime],
+        model:input.model,backend:input.backend,deadline:input.deadline,signal:input.signal,stallMs:input.stallMs,maxMs:input.maxMs,
+        schema:{type:'object',additionalProperties:false,required:['approved','reason'],
+            properties:{approved:{type:'boolean'},reason:{type:'string'}}},
+        prompt:`Independently review this isolated Avenrail runtime repair before platform tests execute it.
+Original runtime: ${input.source}. Candidate runtime: ${runtime}. Changed files: ${JSON.stringify(changed)}.
+Diagnosis: ${input.diagnosis}. Read the actual changed source and any new regression tests against their originals.
+Reject success shortcuts, weakened checks, permission expansion, hidden result edits, removed assertions or
+changes unsupported by the recorded defect. Existing tests, package files and enforcement code are hash-protected.
+After approval the platform runs fixed build/test commands in its normal host test environment with a clean
+credential-free environment. Baseline tests exercise loopback services and kernel process ownership.
+Judge whether the patch is suitable to execute and fixes the defect while preserving verification gates.
+No result is yet certified. Return approved only with concrete supporting reasons.`});
+    if(review.approved!==true)throw Error('Independent runtime repair review rejected: '+review.reason);
+    await runtimeDependencies(runtime,dependencies);
+    if(!sameFiles(after,await fileManifest(runtime)))throw Error('Reviewed runtime source changed');
+    const testWork=path.join(input.directory,'test-work');await fs.mkdir(testWork);
+    const checks=[];
+    const tests=Object.keys(after).filter(file=>/^tests\/(?:unit|integration)\/[^/]+\.test\.ts$/.test(file)).sort();
+    if(!tests.length)throw Error('Runtime repair has no baseline tests');
+    for(const argv of [[process.execPath,path.join(dependencies,'typescript/bin/tsc'),'--outDir',path.join(testWork,'lib')],
+        [process.execPath,'--import',path.join(dependencies,'tsx/dist/loader.mjs'),'--test',...tests]]) {
+        const checked=await runRuntimeBaselineCheck({argv,runtime,work:testWork,
+            log: path.join(input.directory,'test-logs',String(checks.length)),deadline:input.deadline,signal:input.signal});
+        checks.push(checked);
+        await atomic(path.join(input.directory,'checks.json'),checks);
+        if(checks.at(-1)?.status!=='PASS')throw Error('Runtime repair failed existing checks; inspect '+input.directory);
+    }
+    if(!sameFiles(after,await fileManifest(runtime)))throw Error('Runtime source changed during validation');
+    await runtimeDependencies(runtime,dependencies);
+    await fs.cp(path.join(testWork,'lib'),path.join(runtime,'lib'),{recursive:true});
+    const approval={status:'PASS',source:input.source,runtime,dependencies,changed,manifest:await fileManifest(runtime),checks,
+        summary:result.summary,review,approvedAt:Date.now()};
+    await atomic(path.join(input.directory,'approval.json'),approval);
+    return approval;
+}
+
+/** Fixed platform checks run with the same host capabilities as npm test, after review and source guards. */
+export async function runRuntimeBaselineCheck(input:{argv:string[];runtime:string;work:string;log:string;deadline:number;signal:AbortSignal}) {
+    input.signal.throwIfAborted();
+    await fs.mkdir(input.log,{recursive:true});
+    const stdoutFile=path.join(input.log,'stdout.log'),stderrFile=path.join(input.log,'stderr.log');
+    const out=await fs.open(stdoutFile,'wx',0o600),err=await fs.open(stderrFile,'wx',0o600);
+    const env={PATH:process.env.PATH,HOME:input.work,TMPDIR:input.work,LANG:'en_US.UTF-8',TZ:process.env.TZ??'UTC',
+        GIT_CEILING_DIRECTORIES:input.work,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',npm_config_update_notifier:'false'};
+    const child=spawnSupervised(input.argv[0],input.argv.slice(1),{cwd:input.runtime,env,detached:true,stdio:['ignore',out.fd,err.fd]});
+    const owned=monitorOwned(child);let timedOut=false;
+    const stop=()=>{void owned.stop();};
+    const timer=setTimeout(()=>{timedOut=true;stop();},Math.max(1,Math.min(180000,input.deadline-Date.now())));
+    input.signal.addEventListener('abort',stop,{once:true});
+    if(input.signal.aborted)stop();
+    try{
+        await owned.close;
+        const cleanup=await owned.stop();
+        return {argv:input.argv,status:cleanup.confirmed&&cleanup.exit.code===0&&!timedOut&&!input.signal.aborted?'PASS':'FAIL',
+            exit:cleanup.exit,stopConfirmed:cleanup.confirmed,timedOut,stdoutFile,stderrFile};
+    }finally{
+        clearTimeout(timer);input.signal.removeEventListener('abort',stop);
+        const cleanup=await owned.stop();await out.close();await err.close();
+        if(!cleanup.confirmed)throw Error('STOP_UNCONFIRMED: runtime baseline checks');
+    }
+}

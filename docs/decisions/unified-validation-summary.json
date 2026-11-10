@@ -1,0 +1,91 @@
+{
+  "version": "0.2.0-dev.3-unified.20261109",
+  "verifiedAt": "2026-11-09T02:24:35.747452+08:00",
+  "activation": "ISOLATED_ONLY",
+  "build": "PASS",
+  "regression": {
+    "tests": 298,
+    "pass": 298,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0
+  },
+  "merge": {
+    "upstreamChangedFiles": 19,
+    "allRetained": true,
+    "patchAppliesAndMatches": true
+  },
+  "native": {
+    "status": "PASS",
+    "model": "gpt-6-luna",
+    "runId": "next-2026-11-08T18-16-01-284Z",
+    "supervisorAttempts": 2,
+    "runtimeRepairs": 0,
+    "scopeAuditAccepted": true,
+    "implementationReadinessAccepted": true,
+    "verificationStatus": "PASS",
+    "independentDelivery": {
+      "status": "PASS",
+      "exit": {
+        "code": 0,
+        "signal": null
+      },
+      "stopConfirmed": true
+    },
+    "confirmedStopped": true,
+    "sourceDifferencesFromFinalVersion": [
+      "supervisor-worker.ts"
+    ],
+    "differenceReason": "Documented one-shot crash injection only",
+    "report": "runtime-data/unified-native-20261109-4/report.json"
+  },
+  "attemptHistory": [
+    {
+      "attempt": 1,
+      "status": "FAIL",
+      "runId": "next-2026-11-08T17-49-27-962Z",
+      "supervisorError": "Error: Supervisor evidence reference escaped its read scope",
+      "intervention": false,
+      "report": "runtime-data/unified-native-20261109-1/report.json"
+    },
+    {
+      "attempt": 2,
+      "status": "FAIL",
+      "runId": "next-2026-11-08T17-52-53-819Z",
+      "supervisorError": "Error: Supervisor model NETWORK; inspect /Users/admin/Documents/avenrail/isolated-fixes/unified-reliability-20261109/runtime-data/unified-native-20261109-2/records/supervisors/60b62553-ca57-40c3-b7b3-a3b581d14f06/attempts/2/diagnosis/retry-2/watchdog.json",
+      "intervention": false,
+      "report": "runtime-data/unified-native-20261109-2/report.json"
+    },
+    {
+      "attempt": 3,
+      "status": "FAIL",
+      "runId": "next-2026-11-08T18-08-30-689Z",
+      "supervisorError": null,
+      "intervention": true,
+      "report": "runtime-data/unified-native-20261109-3/report.json"
+    },
+    {
+      "attempt": 4,
+      "status": "PASS",
+      "runId": "next-2026-11-08T18-16-01-284Z",
+      "supervisorError": null,
+      "intervention": false,
+      "report": "runtime-data/unified-native-20261109-4/report.json"
+    }
+  ],
+  "protectedFiles": {
+    "checked": 885,
+    "changed": []
+  },
+  "existingTaskSnapshot": {
+    "id": "next-2026-11-08T16-52-23-046Z",
+    "status": "RUNNING",
+    "activity": {
+      "phase": "executor",
+      "startedAt": 1794159600963,
+      "call": 30
+    },
+    "revision": 15
+  },
+  "existingTaskProcessSessionUnchanged": true
+}

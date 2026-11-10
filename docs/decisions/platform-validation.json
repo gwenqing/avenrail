@@ -1,0 +1,76 @@
+{
+  "validatedAt": "2026-11-10",
+  "version": "0.2.0-dev.3-unified.20261109",
+  "implementationSha256": "088b257d6714b15b257658f2519fdb36238a9551979da1b39b08a7e499ff2fcd",
+  "digestScope": "sorted relative paths + NUL + file bytes + NUL under src, scripts, tests; excludes __pycache__",
+  "runtime": {
+    "node": "22.22.2",
+    "codex": "0.163.0"
+  },
+  "macOS": {
+    "build": "PASS",
+    "tests": 296,
+    "passed": 296,
+    "failed": 0,
+    "skipped": 0,
+    "nativeIsolation": {
+      "status": "PASS",
+      "checks": 7
+    }
+  },
+  "linux": {
+    "distribution": "Ubuntu 24.04",
+    "architecture": "aarch64",
+    "kernel": "6.8.0-147-generic",
+    "environment": "Independent Lima VM, no host filesystem or credentials mounted",
+    "sourcePackageInstall": "PASS",
+    "build": "PASS",
+    "tests": 296,
+    "passed": 296,
+    "failed": 0,
+    "skipped": 0,
+    "prerequisites": "PASS",
+    "nativeIsolation": {
+      "status": "PASS",
+      "checks": 7
+    },
+    "nativeTools": {
+      "status": "PASS",
+      "http": "PASS",
+      "browser": "PASS",
+      "invalidExportRejected": true,
+      "allServicesClosed": true,
+      "chromiumSandboxEnabled": true
+    },
+    "nativeCrashes": {
+      "status": "PASS",
+      "cases": [
+        "owner-kill",
+        "owner-and-supervisors-kill",
+        "browser-owner-kill"
+      ],
+      "unrelatedProcessPreserved": true,
+      "competingWriterRejected": true
+    },
+    "apparmor": "Exact Codex/Chromium executable profiles; global restriction remains enabled"
+  },
+  "windowsWSL2": {
+    "selected": true,
+    "targetMachineValidation": "NOT_RUN",
+    "x64Validation": "NOT_RUN",
+    "instructions": "docs/platforms.md"
+  },
+  "windowsNative": {
+    "supported": false,
+    "reason": "Use Linux CLI within WSL2; native Windows process ownership is not implemented"
+  },
+  "container": {
+    "build": "NOT_RUN",
+    "reason": "Existing Docker API unresponsive; no restart performed"
+  },
+  "limitations": [
+    "No model calls or authentication validation in this Linux verification.",
+    "These fixtures do not establish autonomous completion of a complex user project.",
+    "Target Windows WSL2 host must run its installation and native checks."
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "version": "0.2.0-dev.3-unified.20261109",
+  "build": "PASS",
+  "regression": {
+    "tests": 298,
+    "passed": 298,
+    "failed": 0,
+    "skipped": 0
+  },
+  "retainedPaths": [
+    "web-ui-mock"
+  ],
+  "cleanup": "Legacy code, backups, task products, hidden clean-install copy and native test output removed. Current source, fixtures, independent dependencies, documentation, local configuration and web-ui-mock retained.",
+  "independentInstall": {
+    "install": "PASS: npm ci --offline",
+    "build": "PASS",
+    "tests": 298,
+    "passed": 298,
+    "failed": 0,
+    "skipped": 0,
+    "location": "Deleted after successful verification",
+    "note": "A first attempt under /private/tmp was correctly rejected by control-directory protection. Full validation passed outside temporary roots, without changing protection rules."
+  },
+  "nativeIsolation": {
+    "status": "PASS",
+    "checks": 6
+  },
+  "migratedSource": {
+    "typescriptModules": 66,
+    "pythonModules": 1,
+    "missing": 0
+  },
+  "postCleanupVerification": {
+    "build": "PASS",
+    "tests": 298,
+    "passed": 298,
+    "failed": 0,
+    "startup": "PASS",
+    "compiledFilesMatchSource": true,
+    "unexpectedRootEntries": [],
+    "localConfigurationPreserved": ".env.annotation.local"
+  }
+}

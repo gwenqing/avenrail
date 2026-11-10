@@ -1,0 +1,14 @@
+**/node_modules
+**/.git
+**/.local
+**/runtime-data
+**/evidence
+**/lib
+web-ui-mock
+.env
+.env.*
+!.env.example
+*.log
+*.tgz
+*.zip
+**/__pycache__
