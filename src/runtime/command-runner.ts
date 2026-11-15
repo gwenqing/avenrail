@@ -7,7 +7,7 @@ import type {Writable} from 'node:stream';
 import {codexIsolation,type CommandIsolation} from './isolation.js';
 import {spawnSupervised} from './process-scope.js';
 import {monitorOwned} from './process.js';
-export type CommandInput={argv:string[];cwd:string;timeoutMs:number;network?:'none'|'loopback'|'dependencies'|'task';env?:Record<string,string>;maxOutputBytes?:number;artifactOutput?:boolean;maxArtifactBytes?:number};
+export type CommandInput={argv:string[];cwd:string;timeoutMs:number;network?:import('./isolation.js').IsolationInput['network'];env?:Record<string,string>;maxOutputBytes?:number;artifactOutput?:boolean;maxArtifactBytes?:number};
 export type RunnerContext={taskEnvironment?:Record<string,string>;work:string;deadline:()=>number;signal:AbortSignal;onStop:(confirmed:boolean)=>void;readRoots?:string[];logDir?:string;writeRoots?:string[];denyRoots?:string[];isolation?:CommandIsolation};
 export function startCommand(input:RunnerContext,request:CommandInput,transport?:{connect:(stream:Writable)=>void;stdout:(bytes:Buffer)=>void}){
  const {argv,cwd,timeoutMs}=request;if(!Array.isArray(argv)||!argv.length||argv.some(a=>typeof a!=='string')||!Number.isFinite(timeoutMs)||timeoutMs<=0)throw Error('Invalid command request');

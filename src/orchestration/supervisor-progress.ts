@@ -20,6 +20,10 @@ export class SupervisorProgress {
  private call='';
  private tools=new Map<string,unknown>();
  private eventKeys=new Set<string>();
+ private observedRevision:number|undefined;
+ private readinessFailure='';
+ private readinessRepeats=0;
+ private repeatedReadiness=false;
  constructor(private now:()=>number=()=>performance.now()){
   this.lastProgress=this.lastActivity=this.lastOutcome=now();
  }
@@ -34,6 +38,24 @@ export class SupervisorProgress {
   this.seen.add(key);this.lastProgress=this.now();this.kind=kind;
  }
  state(s:any){
+  // Only new completed actions in this worker attempt count. Candidate churn
+  // cannot hide the same structural blocker; old history cannot kill a resume.
+  if(Number.isInteger(s.revision)){
+   this.observedRevision??=s.revision-1;
+   for(const h of s.history??[]){
+    if(!Number.isInteger(h.revision)||h.revision<=this.observedRevision!)continue;
+    this.observedRevision=h.revision;
+    if(!['delegate','verify','finalize'].includes(h.decision?.kind))continue;
+    const error=String(h.result?.error??'');
+    if(error.startsWith('Error: IMPLEMENTATION_INCOMPLETE:')){
+     const signature=hash([s.acceptanceContract?.digest,error]);
+     this.readinessRepeats=signature===this.readinessFailure?this.readinessRepeats+1:1;
+     this.readinessFailure=signature;
+    }else{this.readinessRepeats=0;this.readinessFailure='';}
+   }
+  }
+  if(s.candidateReadiness?.accepted===true){this.readinessRepeats=0;this.readinessFailure='';}
+  this.repeatedReadiness=this.readinessRepeats>=3&&s.stopConfirmed===true;
   // Call IDs, phases and revisions can change forever without producing work.
   // Candidates are content-addressed by the runtime, not by model claims.
   if(s.candidateId)this.outcome(['candidate',s.candidateId]);
@@ -97,8 +119,9 @@ export class SupervisorProgress {
  snapshot(stallMs:number,outcomeStallMs=Infinity){
   const now=this.now(),idleMs=Math.max(0,now-this.lastProgress);
   const outcomeIdleMs=Math.max(0,now-this.lastOutcome);
-  return {policy:'structured-execution-progress-v2',stalled:idleMs>=stallMs||outcomeIdleMs>=outcomeStallMs,idleMs,
-   reason:idleMs>=stallMs?'execution-stall':outcomeIdleMs>=outcomeStallMs?'outcome-stall':null,
+  return {policy:'structured-execution-progress-v2',blockerPolicy:'repeated-readiness-v1',stalled:this.repeatedReadiness||idleMs>=stallMs||outcomeIdleMs>=outcomeStallMs,idleMs,
+   reason:this.repeatedReadiness?'repeated-readiness-failure':idleMs>=stallMs?'execution-stall':outcomeIdleMs>=outcomeStallMs?'outcome-stall':null,
+   readinessRepeats:this.readinessRepeats,
    outcomeIdleMs,outcomeStallMs:Number.isFinite(outcomeStallMs)?outcomeStallMs:null,
    activityIdleMs:Math.max(0,now-this.lastActivity),stallMs,lastProgressKind:this.kind,activeCall:this.call||null};
  }

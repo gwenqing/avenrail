@@ -21,14 +21,16 @@ async function manifest(root){
 const atomic=async(file,value)=>{await fs.writeFile(file+'.tmp',JSON.stringify(value));await fs.rename(file+'.tmp',file);};
 async function scenario(name){
  const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-loop-')),workspaces=[];
- const originalRepo=['existing-repo','claude-existing-repo'].includes(name)?path.join(root,'original'):undefined;
+ const stagedDelivery=name.startsWith('staged-delivery-');
+ const originalRepo=(stagedDelivery||['existing-repo','claude-existing-repo'].includes(name))?path.join(root,'original'):undefined;
  if(originalRepo){await fs.mkdir(originalRepo);await fs.writeFile(path.join(originalRepo,'app.mjs'),'console.log(1);\n');await fs.writeFile(path.join(originalRepo,'untouched.txt'),'keep\n');}
  const originalFiles=originalRepo?await manifest(originalRepo):null;
  const automatic=name.startsWith('auto-')||name.startsWith('reuse-')||name.startsWith('claude-');
  const reuse=name.startsWith('reuse-')||name==='claude-repair';
  const design=name==='design'||name==='auto-design'||name==='document-audit',omission=name==='omission'||name==='auto-omission';
  const scopeCase=name==='scope-missing'||name==='scope-repair';
- const original=design?(name==='document-audit'?'Produce an audit report.':'Only write a design document.'):(omission||scopeCase)?'Return 2. Preserve input.':'Return 2.';
+ const deliveryQuote='Avenrail delivers the source snapshot and input-baseline patch.';
+ const original=stagedDelivery?'Return 2. '+deliveryQuote:design?(name==='document-audit'?'Produce an audit report.':'Only write a design document.'):(omission||scopeCase)?'Return 2. Preserve input.':'Return 2.';
  const requirements=[{id:'R1',text:design?(name==='document-audit'?'Produce an audit report.':'Only write a design document.'):'Return 2.',sourceQuote:design?original:'Return 2.',evidenceKind:design?'semantic':'behavior'}];
  if(omission||scopeCase)requirements.push({id:'R2',text:'Preserve input.',sourceQuote:'Preserve input.',evidenceKind:'behavior'});
  const unlimitedResume=name==='unlimited-resume';
@@ -46,6 +48,9 @@ async function scenario(name){
   if(request.argv[2]?.includes('inside-canary')){
    await fs.writeFile(path.join(request.cwd,'inside-canary'),'OK');input.onStop(true);
    return {exit:{code:0},stdout:'OUTSIDE_READ_AND_WRITE_DENIED',stderr:'',timedOut:false};
+  }
+  if(name==='staged-delivery-bad-patch'&&request.argv[0]==='git'&&request.argv[1]==='apply'){
+   await fs.writeFile(request.argv.at(-1),'invalid patch content');
   }
   if(request.argv[1]==='--check')syntaxProbes++;else commands++; // Parse-only diagnostics are not product checks.
   const r=spawnSync(request.argv[0],request.argv.slice(1),{cwd:request.cwd,encoding:'utf8',timeout:5000});
@@ -71,15 +76,21 @@ async function scenario(name){
    const persisted=JSON.parse(await fs.readFile(path.join(path.resolve(input.dir,'../..'),'run.json'),'utf8'));
    const registered=persisted.acceptanceContract.requirements;
    const missing=scopeCase?requirements.filter(r=>!registered.some(x=>x.id===r.id)):[];
-   response={reviewedRequirementIds:registered.map(r=>r.id),missing,limitations:[],deliverables:[{id:'product',kind:design?'document':'implementation',description:original,sourceQuote:original,requirementIds:[...registered,...missing].map(r=>r.id)}]};
+   response={reviewedRequirementIds:registered.map(r=>r.id),missing,limitations:[],deliverables:[{id:'product',kind:design?'document':'implementation',description:stagedDelivery?'Program that returns 2':original,sourceQuote:stagedDelivery?'Return 2.':original,requirementIds:[...registered,...missing].map(r=>r.id)}]};
+   if(stagedDelivery)response.deliverables.push({id:'bundle',kind:'implementation',stage:'cli-delivery',description:deliveryQuote,sourceQuote:deliveryQuote,requirementIds:['R1']});
   }else if(role==='candidate-readiness'){
+   if(stagedDelivery){
+    const schema=JSON.parse(await fs.readFile(input.schema,'utf8'));
+    if(Object.hasOwn(schema.properties,'contractProblems')||input.prompt.includes('"id":"bundle"'))throw Error('Execution findings or CLI artifacts leaked into the structural review contract');
+   }
    const product=path.join(input.work,'project');
    const expected=design?'DESIGN.md':'app.mjs';
    const present=await fs.readFile(path.join(product,expected),'utf8').then(s=>s.trim().length>0,()=>false);
    response={contractProblems:[],deliverables:[{deliverableId:'product',present,artifactKind:present?(design?'document':'implementation'):'document',evidencePaths:present?[expected]:[],reason:present?'Read the requested artifact':'Only audit output exists; executable artifact is missing'}]};
   }else if(role==='executor'){
    executorWorkspace=input.work;executors++;
-   if(name==='audit-only'||name==='audit-repair'&&executors===1){
+   if(name==='audit-only'||name==='audit-repair'&&executors===1||name==='staged-delivery-no-source'){
+    if(name==='staged-delivery-no-source')await fs.unlink(path.join(input.work,'project','app.mjs'));
     await fs.writeFile(path.join(input.work,'project','scope-audit.json'),JSON.stringify({complete:false}));
     response='Audit complete; implementation claimed ready';
    }else {await fs.writeFile(path.join(input.work,'project',design?'DESIGN.md':'app.mjs'),design?'Interface: local function. Tradeoff: minimal scope.\n':reuse&&executors===1||name==='auto-fail'?'console.log(3);\n':'console.log(2);\n');
@@ -87,6 +98,10 @@ async function scenario(name){
    response='Fixture artifact written';}
 
   }else if(role==='verifier'){
+   if(stagedDelivery){
+    const runRoot=path.resolve(input.dir,'../..');
+    if((await fs.readdir(runRoot)).some(file=>file.startsWith('delivery-preparation-')))throw Error('Delivery prepared before independent verification');
+   }
    verifiers++;
    const persisted=JSON.parse(await fs.readFile(path.join(path.resolve(input.dir,'../..'),'run.json'),'utf8'));state.acceptanceContract=persisted.acceptanceContract;
    const plan={contractDigest:name==='stale'&&verifiers>=2?'stale-contract':state.acceptanceContract.digest,coverage:'Fixture coverage',reuseGuards:[],checks:requirements.map(r=>({
@@ -123,25 +138,31 @@ async function scenario(name){
   './workspace.js':{acquireLease:async()=>({release:async()=>{leasesReleased++;}}),assertControlLocation:async()=>{}},'./run.js':{atomic:persist}
  };
  const modules=new Map();
- async function load(id){
-  if(modules.has(id))return modules.get(id);
+ async function load(id,reference){
+  // Resolve new relative source modules without editing a frozen module list.
+  // Existing stubs stay explicit; imports outside src and unknown builtins fail.
+  const known=id==='entry'?'next':Object.keys(layout).find(name=>id==='./'+name+'.js');
+  const sourceFile=known?path.join(src,layout[known]+'.ts'):
+   reference&&/^\.{1,2}\/.+\.js$/.test(id)?path.resolve(path.dirname(reference.identifier),id.replace(/\.js$/,'.ts')):null;
+  const key=stubs[id]?id:sourceFile??id;
+  if(modules.has(key))return modules.get(key);
   let module;
   if(id==='node:perf_hooks'||id==='node:util') stubs[id]=await import(id);
   if(id==='node:module') stubs[id]=nodeModule;
   if(stubs[id]){const values=stubs[id];module=new vm.SyntheticModule(Object.keys(values),function(){for(const [key,value] of Object.entries(values))this.setExport(key,value);},{context});}
   else{
-   const allowed=['implementation-handoff','scope-audit','plan-preflight','failure-diagnosis','review-evidence','success-marker','verification-recovery','operator-observations','task-environment','checkpoint','recovery','plan-batches','role-limits','acceptance','coverage','plan-syntax','decision-schema','role-runner','verification','delivery','runtime-metrics','decision-context','run-store','follow-up','plan-reuse','executors/types','executors/output'];
-   const name=id==='entry'?'next':allowed.find(name=>id==='./'+name+'.js');
-   if(!name)throw Error('Unexpected module: '+id);
-   const file=path.join(src,layout[name]+'.ts');const source=await fs.readFile(file,'utf8');
-   const normalized=source.replace(/(['"])(\.{1,2}\/[^'"]+\.js)\1/g,(full,q,ref)=>{const target=path.posix.normalize(path.posix.join(path.posix.dirname(layout[name]),ref)).replace(/\.js$/, '');const old=Object.keys(layout).find(key=>layout[key]===target);return old?q+'./'+old+'.js'+q:full;});
+   if(!sourceFile||!sourceFile.startsWith(src))throw Error('Unexpected module: '+id);
+   const file=await fs.realpath(sourceFile);
+   if(!file.startsWith(await fs.realpath(src)+path.sep))throw Error('Source module escaped fixture root: '+id);
+   const source=await fs.readFile(file,'utf8');
+   const normalized=source.replace(/(['"])(\.{1,2}\/[^'"]+\.js)\1/g,(full,q,ref)=>{const target=path.relative(src,path.resolve(path.dirname(file),ref)).replace(/\.js$/, '');const old=Object.keys(layout).find(key=>layout[key]===target);return old?q+'./'+old+'.js'+q:full;});
    const output=nodeModule.stripTypeScriptTypes?nodeModule.stripTypeScriptTypes(normalized,{mode:'strip',sourceUrl:file}):(await import('esbuild')).transformSync(normalized,{loader:'ts',format:'esm',target:'es2022',sourcefile:file}).code;
    module=new vm.SourceTextModule(output,{context,identifier:file,initializeImportMeta:meta=>{meta.url=new URL(file,'file:').href;}});
   }
-  modules.set(id,module);return module;
+  modules.set(key,module);return module;
  }
  try{
-  const entry=await load('entry');await entry.link(id=>load(id));await entry.evaluate();
+  const entry=await load('entry');await entry.link((id,reference)=>load(id,reference));await entry.evaluate();
   const dataDir=path.join(root,'data');
   let result=await entry.namespace.runNext({prompt:original,repo:originalRepo,maxSeconds:60,
     maxDecisions:name==='auto-budget'||unlimitedResume?1:24,maxWork:unlimitedResume?1:undefined,
@@ -170,6 +191,6 @@ async function scenario(name){
  }catch(error){if(name!=='persistence-error')throw error;return {thrown:String(error),roles,leasesReleased,listenerDelta:{sigint:process.listenerCount('SIGINT')-initialListeners.sigint,sigterm:process.listenerCount('SIGTERM')-initialListeners.sigterm}};
  }finally{await fs.rm(root,{recursive:true,force:true});for(const workspace of workspaces)await fs.rm(workspace,{recursive:true,force:true});}
 }
-const names=['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--completion')?['audit-only','audit-repair','document-audit','scope-missing','scope-repair','unlimited-resume','syntax-repair','auto-happy','auto-design','auto-omission','auto-fail','auto-stop-unconfirmed','auto-partial','auto-budget','auto-disabled','reuse-repair','reuse-guard','reuse-tampered','claude-loop','claude-repair','claude-existing-repo']:[]),...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
+const names=process.argv.includes('--staged-delivery')?['staged-delivery-valid','staged-delivery-bad-patch','staged-delivery-no-source']:['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--completion')?['audit-only','audit-repair','document-audit','scope-missing','scope-repair','unlimited-resume','syntax-repair','auto-happy','auto-design','auto-omission','auto-fail','auto-stop-unconfirmed','auto-partial','auto-budget','auto-disabled','reuse-repair','reuse-guard','reuse-tampered','claude-loop','claude-repair','claude-existing-repo']:[]),...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
 const result={};for(const name of names)result[name]=await scenario(name);
 console.log(JSON.stringify(result));

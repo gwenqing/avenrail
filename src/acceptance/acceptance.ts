@@ -5,6 +5,10 @@ import {createHash} from 'node:crypto';
 export type EvidenceKind = 'behavior' | 'artifact' | 'semantic';
 export type Requirement = {id:string; text:string; sourceQuote:string; evidenceKind:EvidenceKind};
 export type AcceptanceContract = {version:number; requestDigest:string; digest:string; requirements:Requirement[]};
+
+// Runtime export for module loading (type-only export gets removed by tsc)
+export const AcceptanceContract: any = undefined;
+
 const kinds = ['behavior', 'artifact', 'semantic'];
 const digest = (value:unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const record = (value:any):value is Record<string,any> => value !== null && typeof value === 'object' && !Array.isArray(value);

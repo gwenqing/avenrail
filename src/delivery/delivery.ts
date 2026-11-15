@@ -52,9 +52,24 @@ export async function prepareDeliveryArtifacts(input: {
             await atomic(path.join(preparation, 'patch-plan.json'), { candidateId: state.candidateId, baseline: state.baseline, expectedFiles: currentFiles, patch });
             const applied = await measuredRunner(commandRunner({ work, logDir: path.join(root, 'command-logs'), readRoots: [path.join(preparation, 'change.patch')], deadline: () => state.deadline, signal: signal, onStop: confirmed => { onStop(confirmed); } }))({ argv: ['git', 'apply', '--allow-empty', '-p2', path.join(preparation, 'change.patch')], cwd: applyDir, timeoutMs: 30000 });
             const appliedFiles = await manifest(applyDir);
-            platformObservations.push({ check: 'patch-application', method: 'platform', status: applied.exit.code === 0 && sameFiles(appliedFiles, currentFiles) ? 'PASS' : 'FAIL', actual: applied, files: appliedFiles });
+            platformObservations.push({ check: 'patch-application', method: 'platform', candidateId: state.candidateId, status: applied.exit.code === 0 && sameFiles(appliedFiles, currentFiles) ? 'PASS' : 'FAIL', actual: applied, files: appliedFiles });
         }
         await atomic(path.join(preparation, 'platform-observations.json'), platformObservations);
         return { preparation, platformObservations, originalObservation, patch };
     });
+}
+
+/** Packaging deferred by readiness requires runtime-created evidence at publication. */
+export function deferredDeliveryFailures(
+    deferred: readonly string[], files: Record<string,string>, observations: any[], candidateId: string, repo: boolean
+): string[] {
+    if (!deferred.length) return [];
+    const observed = (check: string) => observations.some(o => o.method === 'platform' && o.check === check &&
+        o.status === 'PASS' && o.candidateId === candidateId);
+    const failures: string[] = [];
+    if (!observed('candidate-source-integrity') || !Object.keys(files).some(file => file.startsWith('source/')))
+        failures.push('Deferred CLI delivery requires the verified candidate source snapshot');
+    if (repo && (!observed('patch-application') || !Object.hasOwn(files, 'change.patch')))
+        failures.push('Deferred CLI delivery requires the verified input-baseline patch');
+    return failures;
 }

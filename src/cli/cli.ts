@@ -3,7 +3,7 @@ import {parseRoleSeconds} from '../agents/role-limits.js';
 import {backendId,modelId} from '../backends/types.js';
 import {previewNext} from './preview-next.js';
 import {runNext,productRoot} from '../orchestration/next.js';
-import {runSupervised} from '../orchestration/supervisor.js';
+import {runSupervised,type SupervisedProgress} from '../orchestration/supervisor.js';
 import {doctor} from './doctor.js';
 import {spawnSync} from 'node:child_process';
 import {promises as fs} from 'node:fs';
@@ -25,8 +25,10 @@ function runPreferences() {
     roleSeconds: parseRoleSeconds(args),
   };
 }
+function reportProgress(event:SupervisedProgress){process.stderr.write(JSON.stringify({type:'progress',at:new Date().toISOString(),...event})+'\n');}
 function supervisorPreferences(){
   return {
+    onProgress:reportProgress,
     supervisorModel:args.includes('--supervisor-model')?option('supervisor-model','default')==='default'?null:option('supervisor-model',''):undefined,
     stallSeconds:args.includes('--stall-seconds')?Number(option('stall-seconds','')):undefined,
     milestoneSeconds:args.includes('--milestone-seconds')?Number(option('milestone-seconds','')):undefined,
@@ -54,10 +56,22 @@ else if(command==='run'&&!args.includes('--legacy-profile')){
   console.log(JSON.stringify(result,null,2));
   process.exitCode=result.status==='SUCCESS'?0:result.status==='VERIFIED_CANDIDATE'?2:3;
 }
-else if(command==='run'){if(args.includes('--unlimited')||args.includes('--model'))throw Error('Unlimited mode and model selection require a Next task');const r=await runTask({taskFile:option('task','tests/fixtures/tasks/2048.md'),profile:option('legacy-profile','web-2048'),maxAttempts:Number(option('max-attempts','3')),maxSeconds:Number(option('max-seconds','1200'))});console.log(JSON.stringify(r,null,2));process.exitCode=r.status==='SUCCESS'?0:r.status==='CANCELLED'?130:r.status==='ERROR'?4:r.status==='PARTIAL'||r.status==='DEADLINE'?2:3;}
+else if(command==='run'){
+  if(args.includes('--unlimited')||args.includes('--model'))throw Error('Unlimited mode and model selection require a Next task');
+  const r=await runTask({
+    taskFile:option('task','tests/fixtures/tasks/2048.md'),
+    profile:option('legacy-profile','web-2048'),
+    dataDir:args.includes('--data-dir')?data:undefined,
+    maxAttempts:Number(option('max-attempts','3')),
+    maxSeconds:Number(option('max-seconds','1200')),
+  });
+  console.log(JSON.stringify(r,null,2));
+  process.exitCode=r.status==='SUCCESS'?0:r.status==='CANCELLED'?130:r.status==='ERROR'?4:r.status==='PARTIAL'||r.status==='DEADLINE'?2:3;
+}
 else if(command==='resume'){
+  if(args.includes('--use-installed-runtime')&&args.includes('--no-supervisor'))throw Error('--use-installed-runtime requires supervision');
   const start=args.includes('--no-supervisor')?runNext:runSupervised;
-  const result=await start({prompt:'',resumeId:args[0],dataDir:data,...runPreferences(),...supervisorPreferences(),
+  const result=await start({prompt:'',resumeId:args[0],dataDir:data,useInstalledRuntime:args.includes('--use-installed-runtime'),...runPreferences(),...supervisorPreferences(),
     envFile:option('env-file','')||undefined,observationFile:option('observation-file','')||undefined,
     planGroupSize:args.includes('--plan-group-size')?Number(option('plan-group-size','')):undefined,
     installDependencies:args.includes('--install-dependencies')?true:undefined,
@@ -70,9 +84,56 @@ else if(command==='resume'){
   console.log(JSON.stringify(result,null,2));
   process.exitCode=result.status==='SUCCESS'?0:3;
 }
-else if(command==='inspect'){const root=runRoot(args[0]),r=JSON.parse(await fs.readFile(path.join(root,'run.json'),'utf8'));r.crashRecoveryReady=await crashRecoveryReady(r,root);if(r.status==='RUNNING')r.observation=r.crashRecoveryReady?'Owner exited and owned processes are stopped; resume recovers this task and rechecks acceptance.':'Execution has not finalized; an active owner cannot be taken over.';console.log(JSON.stringify(r,null,2));}
+else if(command==='inspect'){
+  const root=runRoot(args[0]);
+  let r:any;
+  try {
+    r=JSON.parse(await fs.readFile(path.join(root,'run.json'),'utf8'));
+  } catch(error) {
+    if((error as NodeJS.ErrnoException).code==='ENOENT') {
+      console.log(JSON.stringify({error:'Run not yet initialized; check back after CLI starts processing',runId:args[0],status:'NOT_STARTED'}));
+      process.exitCode=1;
+    } else {
+      throw error;
+    }
+  }
+  if(r) {
+    const supervision=await fs.readFile(path.join(root,'supervision.json'),'utf8').then(JSON.parse).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
+
+    // Determine actual status: supervisor status takes precedence if enabled
+    const actualStatus = supervision?.enabled ? supervision.status : r.status;
+
+    // Assign to response
+    if(supervision?.enabled){
+      r.taskStatus=r.status;
+      r.status=actualStatus;
+      r.supervision=supervision;
+    }
+
+    // Set crashRecoveryReady and observation based on actual status
+    if(actualStatus === 'RUNNING' && supervision?.enabled) {
+      // Active supervision: cannot determine recovery status
+      r.observation='Supervised task is actively running; inspect cannot determine recovery status during execution.';
+    } else if(actualStatus === 'RUNNING' && !supervision?.enabled) {
+      // Direct runner still active: check recovery readiness
+      r.crashRecoveryReady=await crashRecoveryReady(r,root);
+      r.observation=r.crashRecoveryReady?'Owner exited and owned processes are stopped; resume recovers this task and rechecks acceptance.':'Execution has not finalized; an active owner cannot be taken over.';
+    } else {
+      // Not running: always mark as potentially recoverable if stopped properly
+      r.crashRecoveryReady=await crashRecoveryReady(r,root);
+      if(r.crashRecoveryReady) {
+        r.observation='Task is stopped; recovery available.';
+      }
+    }
+    console.log(JSON.stringify(r,null,2));
+  }
+}
 else if(command==='verify'){const root=runRoot(args[0]),r=JSON.parse(await fs.readFile(path.join(root,'run.json'),'utf8'));if(r.mode==='next')throw Error('Next verification is controller-managed; resume a confirmed stopped checkpoint to continue');if(r.groupActive||r.status==='RUNNING')throw Error('Writer not confirmed stopped');const output=path.join(root,'candidates',new Date().toISOString().replace(/[:.]/g,'-')),selected=option('candidate','');const input=selected?path.join(await candidateDir(args[0],selected),'source'):r.delivery?path.join(r.delivery,'source'):r.candidates?.length?path.join(r.candidates.at(-1).output,'source'):path.join(root,'source');const result=await verify(input,output,r.taskHash,undefined,r.profile);console.log(JSON.stringify({output,...result},null,2));process.exitCode=result.status==='SUCCESS'?0:result.status==='ERROR'?4:2;}
-else if(command==='preview'&&!option('dir','')&&JSON.parse(await fs.readFile(path.join(runRoot(args[0]),'run.json'),'utf8')).mode==='next'){const r=await previewNext(runRoot(args[0]),Number(option('max-seconds','1200')));console.log(JSON.stringify({closed:r.service.closed,error:r.error}));}
+else if(command==='preview'&&!option('dir','')&&JSON.parse(await fs.readFile(path.join(runRoot(args[0]),'run.json'),'utf8')).mode==='next'){
+  const r=await previewNext(runRoot(args[0]),Number(option('max-seconds','1200')));
+  console.log(JSON.stringify({closed:r.service.closed,error:r.error}));
+  if(r.error)process.exitCode=4;
+}
 else if(command==='preview'){const dir=option('dir','')?path.resolve(option('dir','')):await candidateDir(args[0],option('candidate',''));const m=await validateDelivery(dir);const server=await serve(path.join(dir,'dist'));console.log(JSON.stringify({candidateId:m.candidateId,url:server.url}));const stop=()=>{void server.close().then(()=>process.exit(0));};process.once('SIGINT',stop);process.once('SIGTERM',stop);}
 else throw Error('Supported: help, version, doctor, run, resume [--unlimited | --additional-seconds N] [--model ID|default], inspect, verify, preview');
 

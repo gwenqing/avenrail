@@ -9,9 +9,9 @@ import {createHash} from 'node:crypto';
 import {execute} from '../backends/codex.js';
 import {verify,files,profileVersion} from '../verification/web.js';
 export async function atomic(file:string,value:unknown){const handle=await fs.open(file+'.tmp','w',0o600);try{await handle.writeFile(JSON.stringify(value,null,2));await handle.sync();}finally{await handle.close();}await fs.rename(file+'.tmp',file);const parent=await fs.open(path.dirname(file),'r');try{await parent.sync();}finally{await parent.close();}}
-export async function runTask(config:{taskFile:string;profile:string;maxAttempts:number;maxSeconds:number;seed?:string;label?:string;authStore?:'ephemeral'}){
+export async function runTask(config:{taskFile:string;profile:string;maxAttempts:number;maxSeconds:number;dataDir?:string;seed?:string;label?:string;authStore?:'ephemeral'}){
  if(!['web-2048','web-counter'].includes(config.profile))throw Error('Unsupported profile');if(!Number.isInteger(config.maxAttempts)||config.maxAttempts<1||config.maxAttempts>3||!Number.isFinite(config.maxSeconds)||config.maxSeconds<=0)throw Error('Invalid budget');
- const task=await fs.readFile(config.taskFile,'utf8'),data=path.join(process.cwd(),'runtime-data');
+ const task=await fs.readFile(config.taskFile,'utf8'),data=path.resolve(config.dataDir??'runtime-data');
  await assertControlLocation(data);
  const id=new Date().toISOString().replace(/[:.]/g,'-'),root=path.join(data,'runs',id),work=path.join(tmpdir(),'avenrail-build1-work',id),lease=await acquireLease(data,id);
  const started=Date.now(),deadline=started+config.maxSeconds*1000,abort=new AbortController();const cancel=()=>abort.abort();process.once('SIGINT',cancel);process.once('SIGTERM',cancel);const deadlineTimer=setTimeout(()=>abort.abort(),config.maxSeconds*1000);

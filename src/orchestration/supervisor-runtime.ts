@@ -19,12 +19,16 @@ export type SupervisorAgentInput={
 export async function supervisorAgent(input:SupervisorAgentInput) {
     await fs.mkdir(input.directory,{recursive:true});
     await fs.mkdir(input.work,{recursive:true});
+    // .local is already excluded from runtime source manifests. Keep HOME/TMPDIR
+    // inside the role's existing write boundary, never in the source root.
+    const scratch=path.join(input.work,'.local','supervisor-scratch');
+    await fs.mkdir(scratch,{recursive:true});
     const schema=path.join(input.directory,'schema.json');
     await atomic(schema,input.schema);
     const request:NativeRequest={work:input.work,dir:input.directory,prompt:input.prompt,
         model:input.model??undefined,deadline:input.deadline,signal:input.signal,
         sandbox:input.write?'workspace-write':'read-only',readRoots:input.readRoots,
-        scoped:true,schema};
+        scoped:true,schema,scratch};
     const backend=getBackend(input.backend),attempts=[];
     // Retry a stopped, read-only transport failure once. Writes are never
     // retried here, and authorization/quota/protocol failures are not retries.
@@ -86,6 +90,7 @@ Enforcement files, supervisor modules, existing tests, package files and process
 Change orchestration or transport code only. New regression tests may use tests/integration/supervisor-regression-NAME.test.ts.
 Preserve actual command/browser execution, independent coverage and publication gates. Never bypass failures.
 Do not start services, access credentials, install packages or replay task operations. The platform runs the existing build and test suite.
+HOME and TMPDIR point to reserved .local scratch. Keep all generated caches there. Inspect the full failure evidence from earlier repair attempts before choosing a different patch; a local regression passing does not establish compatibility with the baseline suite.
 Return the repair summary in Simplified Chinese and exact source paths supporting it.`});
     const after=await fileManifest(runtime);
     await runtimeDependencies(runtime,dependencies);
@@ -112,12 +117,16 @@ No result is yet certified. Return approved only with concrete supporting reason
     const tests=Object.keys(after).filter(file=>/^tests\/(?:unit|integration)\/[^/]+\.test\.ts$/.test(file)).sort();
     if(!tests.length)throw Error('Runtime repair has no baseline tests');
     for(const argv of [[process.execPath,path.join(dependencies,'typescript/bin/tsc'),'--outDir',path.join(testWork,'lib')],
-        [process.execPath,'--import',path.join(dependencies,'tsx/dist/loader.mjs'),'--test',...tests]]) {
+        [process.execPath,'--import',path.join(dependencies,'tsx/dist/loader.mjs'),'--test','--test-concurrency=1',...tests]]) {
         const checked=await runRuntimeBaselineCheck({argv,runtime,work:testWork,
             log: path.join(input.directory,'test-logs',String(checks.length)),deadline:input.deadline,signal:input.signal});
         checks.push(checked);
         await atomic(path.join(input.directory,'checks.json'),checks);
-        if(checks.at(-1)?.status!=='PASS')throw Error('Runtime repair failed existing checks; inspect '+input.directory);
+        if(checked.status!=='PASS'){
+            const failure=await runtimeCheckFailure(checked);
+            await atomic(path.join(input.directory,'check-failure.json'),failure);
+            throw Error('Runtime repair failed existing checks: '+JSON.stringify(failure));
+        }
     }
     if(!sameFiles(after,await fileManifest(runtime)))throw Error('Runtime source changed during validation');
     await runtimeDependencies(runtime,dependencies);
@@ -126,6 +135,22 @@ No result is yet certified. Return approved only with concrete supporting reason
         summary:result.summary,review,approvedAt:Date.now()};
     await atomic(path.join(input.directory,'approval.json'),approval);
     return approval;
+}
+
+/** Bounded raw diagnostics travel to the next repair, not just a directory name. */
+export async function runtimeCheckFailure(check:{argv:string[];exit:unknown;timedOut:boolean;stdoutFile:string;stderrFile:string}){
+    const excerpt=async(file:string)=>{
+        const handle=await fs.open(file,'r');
+        try{
+            const {size}=await handle.stat();
+            const head=Buffer.alloc(Math.min(size,65536));await handle.read(head,0,head.length,0);
+            const lines=head.toString('utf8').split('\n'),failures:string[]=[];
+            for(let i=0;i<lines.length&&failures.length<4;i++)if(/^not ok\b/.test(lines[i]))failures.push(lines.slice(i,i+28).join('\n'));
+            const tail=Buffer.alloc(Math.min(size,8192));await handle.read(tail,0,tail.length,Math.max(0,size-tail.length));
+            return {file,bytes:size,failures,tail:tail.toString('utf8')};
+        }finally{await handle.close();}
+    };
+    return {argv:check.argv,exit:check.exit,timedOut:check.timedOut,stdout:await excerpt(check.stdoutFile),stderr:await excerpt(check.stderrFile)};
 }
 
 /** Fixed platform checks run with the same host capabilities as npm test, after review and source guards. */
