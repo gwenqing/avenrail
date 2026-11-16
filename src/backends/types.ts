@@ -5,6 +5,7 @@ export type NativeRequest = {
   authStore?:'ephemeral';sandbox?:'read-only'|'workspace-write';schema?:string;
   taskEnvironment?:Record<string,string>;
   dependencyNetwork?:boolean;
+  controlRoot?:string;
   scoped?:boolean;loopback?:boolean;readRoots?:string[];scratch?:string;
 };
 export type NativeResult = {

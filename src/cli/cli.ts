@@ -22,6 +22,8 @@ function runPreferences() {
     unlimited,
     model: models.length ? (models[0] === 'default' ? null : modelId(models[0])) : undefined,
     executor: args.includes('--executor') ? backendId(option('executor','')) : undefined,
+    executorTransport: args.includes('--executor-transport') ? (()=>{const value=option('executor-transport','');if(value!=='native'&&value!=='acp')throw Error('Unsupported executor transport');return value as 'native'|'acp';})() : undefined,
+    acpConfig: args.includes('--acp-config') ? option('acp-config','') : undefined,
     roleSeconds: parseRoleSeconds(args),
   };
 }
@@ -57,6 +59,7 @@ else if(command==='run'&&!args.includes('--legacy-profile')){
   process.exitCode=result.status==='SUCCESS'?0:result.status==='VERIFIED_CANDIDATE'?2:3;
 }
 else if(command==='run'){
+  if(args.includes('--executor-transport')||args.includes('--acp-config'))throw Error('ACP transport requires a Next task');
   if(args.includes('--unlimited')||args.includes('--model'))throw Error('Unlimited mode and model selection require a Next task');
   const r=await runTask({
     taskFile:option('task','tests/fixtures/tasks/2048.md'),

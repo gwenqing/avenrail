@@ -28,7 +28,12 @@ export function startCommand(input:RunnerContext,request:CommandInput,transport?
  const stop=()=>{void owned.stop().catch(()=>input.onStop(false));};input.signal.addEventListener('abort',stop,{once:true});
  const startedAt=Date.now(),timer=setTimeout(()=>{timedOut=true;stop();},Math.max(1,Math.min(timeoutMs,input.deadline()-Date.now())));
  let finishPromise:Promise<any>|undefined;
- async function finish(){return finishPromise??=(async()=>{try{const e=await owned.stop();input.onStop(e.confirmed);stdout+=outDecoder.end();stderr+=errDecoder.end();await Promise.all(streams.map(stream=>stream?new Promise<void>(resolve=>{if(stream.writableFinished||stream.destroyed)resolve();else{stream.once('finish',resolve);stream.once('error',()=>resolve());}}):Promise.resolve()));if(captureError)throw captureError;if(!e.confirmed)throw Error('STOP_UNCONFIRMED');return {argv,cwd,sandboxArgv,pid:child.pid,startedAt,endedAt:Date.now(),stdout,stderr,stdoutFile,stderrFile,outputBytes,...e,timedOut};}finally{clearTimeout(timer);input.signal.removeEventListener('abort',stop);}})();}
+ async function finish(){return finishPromise??=(async()=>{try{const e=await owned.stop();input.onStop(e.confirmed);
+ // An escaped/unkillable descendant can keep stderr open after bounded stop.
+ // Do not await pipe/file completion in that case. Release capture handles, but
+ // preserve failed stop evidence and the ownership journal for outer recovery.
+ if(!e.confirmed){for(const stream of streams)stream?.destroy();child.stdin?.destroy();child.stdout?.destroy();child.stderr?.destroy();child.unref();throw Error('STOP_UNCONFIRMED');}
+ stdout+=outDecoder.end();stderr+=errDecoder.end();await Promise.all(streams.map(stream=>stream?new Promise<void>(resolve=>{if(stream.writableFinished||stream.destroyed)resolve();else{stream.once('finish',resolve);stream.once('error',()=>resolve());}}):Promise.resolve()));if(captureError)throw captureError;if(!e.confirmed)throw Error('STOP_UNCONFIRMED');return {argv,cwd,sandboxArgv,pid:child.pid,startedAt,endedAt:Date.now(),stdout,stderr,stdoutFile,stderrFile,outputBytes,...e,timedOut};}finally{clearTimeout(timer);input.signal.removeEventListener('abort',stop);}})();}
  return {pid:child.pid,owned,get stdout(){return stdout;},get stderr(){return stderr;},finish};
 }
 export function commandRunner(input:RunnerContext){return async function run(request:CommandInput){const process=startCommand(input,request);await process.owned.close;return process.finish();};}

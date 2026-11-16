@@ -223,7 +223,7 @@ ${state?.executorModel??input.model??'default'}; model choice and total task dea
             next={prompt:state?'':input.prompt,dataDir:data,resumeId:state?record.runId:undefined,runId:state?undefined:record.runId,
                 maxSeconds:record.runId||unlimited?input.maxSeconds:Math.max(0.001,(deadline-Date.now())/1000),
                 unlimited,observationFile:note,
-                ...state?{}:{repo:input.repo,executor:input.executor,model:input.model,envFile:input.envFile,
+                ...state?{}:{repo:input.repo,executor:input.executor,executorTransport:input.executorTransport,acpConfig:input.acpConfig,model:input.model,envFile:input.envFile,
                     installDependencies:input.installDependencies,planGroupSize:input.planGroupSize,
                     maxDecisions:input.maxDecisions,maxWork:input.maxWork},
                 retrySealedPlanId:decision.retrySealedPlanId||undefined,repairSuccessMarkers:decision.repairSuccessMarkers,

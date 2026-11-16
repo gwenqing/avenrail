@@ -40,3 +40,5 @@ npm start -- resume <运行编号> --data-dir runtime-data/example
 详见 [架构](docs/architecture.md)、[开发与测试](docs/development.md)、[配置](docs/configuration.md)。目录迁移逐文件对应表在 `docs/decisions/layout-migration.json`。旧规划、备份、归档版本和独立任务产物已按要求删除。旧网页控制台已按要求停止，`pr-review-20261102/` 已删除。正式版本从本项目根目录启动。本机凭据文件不随发布打包。
 
 CLI 命令见 `npm start -- --help`。任务进度写 stderr，最终结果写 stdout（JSON）；状态可通过 `inspect` 查询。架构边界与容器适配缺口见 [执行端边界](docs/decisions/cli-worker-boundary.md)。
+
+实验性 ACP 执行器通道：`--executor-transport acp --acp-config /absolute/acp.json`。仅替换 Executor，原生通道仍为默认；真实模型认证与端到端执行尚未完成，不应作为生产可用承诺。范围、配置和验证证据见 [ACP 实验](docs/ACP_EXPERIMENT.md)。

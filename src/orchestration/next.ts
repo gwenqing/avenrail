@@ -30,6 +30,7 @@ import { copySnapshot, digest as hash, fileManifest as manifest, copyInput, proj
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {getBackend} from '../backends/backend.js';
+import {loadAcpConfig,selectTransportState,usesAcp} from '../backends/acp-config.js';
 import {backendId,sessionFor,selectBackendState,selectModelState,modelId,type BackendId} from '../backends/types.js';
 import { acquireLease, assertControlLocation } from '../workspace/workspace.js';
 import { atomic } from './run.js';
@@ -59,6 +60,8 @@ export type RunNextInput = {
     wrapPlan?: (plan: any) => any;
     followUps?: boolean;
     executor?: BackendId;
+    executorTransport?: 'native'|'acp';
+    acpConfig?: string;
     additionalSeconds?: number;
     envFile?: string;
     installDependencies?:boolean;
@@ -106,6 +109,13 @@ async function runNextLeased(input:RunNextInput,data:string,id:string,root:strin
         throw Error('Resume requires a confirmed stopped non-final checkpoint');
     const resolvedLimits=resolveRoleSeconds(prior?{...legacyRoleSeconds,...prior.limits?.roleSeconds}:undefined,input.roleSeconds);
     const engine = getBackend(backendId(input.executor ?? prior?.executorBackend ?? 'codex'));
+    const transport=input.executorTransport??prior?.executorTransport??'native';
+    if(!['native','acp'].includes(transport))throw Error('Unsupported executor transport');
+    if(input.acpConfig&&transport!=='acp')throw Error('--acp-config requires ACP executor transport');
+    const acpFile=input.acpConfig?path.resolve(input.acpConfig):prior?.acpConfig;
+    if(transport==='acp'&&!acpFile)throw Error('ACP transport requires --acp-config');
+    const acp=transport==='acp'?await loadAcpConfig(acpFile,engine.id):undefined;
+    if(acp&&(input.model!==undefined?input.model:prior?.executorModel))throw Error('ACP experiment requires default model; explicit model selection is not supported');
     const abort = new AbortController(), cancel = () => abort.abort();
     const state: any = prior ?? { id, mode: 'next', status: 'RUNNING', root, originalRequest: input.prompt, revision: 0, candidateId: '', verificationId: '', history: [], calls: [], startedAt: Date.now(), deadline: Date.now() + input.maxSeconds * 1000, cost: 'UNKNOWN', stopConfirmed: true, decisions: 0, workCalls: 0, limits: { decisions: input.maxDecisions ?? 24, work: input.maxWork ?? 12, roleSeconds: resolvedLimits } };
     const initializing=prior?Boolean(state.initializing):true;
@@ -161,6 +171,8 @@ async function runNextLeased(input:RunNextInput,data:string,id:string,root:strin
     if(environmentChanged)store.invalidateVerification(true);
     selectModelState(state,engine.id,input.model,Boolean(prior),()=>store.invalidateVerification(true));
     selectBackendState(state,engine.id,Boolean(prior),()=>store.invalidateVerification(true));
+    selectTransportState(state,acp?.identity??'native',Boolean(prior),()=>store.invalidateVerification(true));
+    state.executorTransport=transport;state.acpConfig=acpFile;
     // Old checkpoints may retain artifacts, but their unbound PASS is not reusable.
     if (prior && !state.acceptanceContract) {
         store.invalidateVerification(true);
@@ -186,7 +198,7 @@ async function runNextLeased(input:RunNextInput,data:string,id:string,root:strin
             await save();
             console.error(unlimited ? 'Role '+role+': started, unlimited.' :
                 'Role '+role+': started; configured limit '+prepared.limitSeconds+'s, effective remaining '+Math.max(0,Math.ceil((prepared.request.deadline-Date.now())/1000))+'s.');
-            const r = await engine.execute(prepared.request);
+            const r = usesAcp(role,transport) ? await (await import('../backends/acp.js')).executeAcp({...prepared.request,threadId:undefined,controlRoot:root},acp!.config) : await engine.execute(prepared.request);
             console.error('Role '+role+': '+r.status+'; evidence '+path.join(dir,'summary.json'));
             recordNativeUsage(span, r);
             await collectRoleDraft(prepared, r, state.candidateId);
@@ -293,7 +305,7 @@ async function runNextLeased(input:RunNextInput,data:string,id:string,root:strin
         input.onRecorded?.(id);
         const productFiles = loadedProductFiles;
         const productVersion = hash(JSON.stringify(productFiles));
-        state.planEnvironment = planEnvironment(productVersion, 'codex-native-v1', state.executorBackend ?? 'codex')+'-'+taskEnvironment.digest+(state.executorModel?'-'+hash(state.executorModel):'');
+        state.planEnvironment = planEnvironment(productVersion, 'codex-native-v1', state.executorBackend ?? 'codex')+'-'+state.executorTransportIdentity+'-'+taskEnvironment.digest+(state.executorModel?'-'+hash(state.executorModel):'');
         state.productVersions ??= [];
         if (state.productVersions.at(-1)?.id !== productVersion) {
             const versionDir = path.join(root, 'product-versions', productVersion);

@@ -64,7 +64,7 @@ export async function supervisorDiagnosticRoots(runtime:string,attempt:string,da
     return roots;
 }
 
-const protectedFiles=new Set(['src/runtime/service-tunnel.ts','src/runtime/service-runner.ts','src/runtime/executables.ts','src/acceptance/acceptance.ts','src/acceptance/coverage.ts','src/state/run-store.ts','src/workspace/project.ts',
+const protectedFiles=new Set(['src/backends/acp.ts','src/backends/acp-config.ts','src/backends/acp-protocol.ts','src/runtime/service-tunnel.ts','src/runtime/service-runner.ts','src/runtime/executables.ts','src/acceptance/acceptance.ts','src/acceptance/coverage.ts','src/state/run-store.ts','src/workspace/project.ts',
     'src/acceptance/scope-audit.ts','src/delivery/delivery.ts','src/agents/implementation-handoff.ts','src/acceptance/plan-preflight.ts',
     'src/runtime/permissions.ts','src/runtime/isolation.ts','src/runtime/command-runner.ts','src/verification/verification-tools.ts',
     'src/runtime/process.ts','src/runtime/process-scope.ts','src/runtime/process-supervisor.py','src/workspace/workspace.ts',
