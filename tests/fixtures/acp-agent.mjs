@@ -2,13 +2,32 @@ import readline from 'node:readline';
 import fs from 'node:fs';
 import {spawn} from 'node:child_process';
 const mode=process.argv[2]??'happy';
+const needsCodexAuth=['auth-codex','auth-stream'].includes(mode);
+const needsClaudeAuth=mode==='auth-claude';
+let authenticated=false;
 const send=m=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...m})+'\n');
 readline.createInterface({input:process.stdin}).on('line',line=>{
- const m=JSON.parse(line);if(m.method==='initialize')return send({id:m.id,result:{protocolVersion:mode==='version'?2:1,agentCapabilities:{loadSession:false},agentInfo:{name:'test-fixture',version:'1'}}});
- if(m.method==='session/new')return send({id:m.id,result:{sessionId:'fixture'}});
+ const m=JSON.parse(line);if(m.method==='initialize')return send({id:m.id,result:{protocolVersion:mode==='version'?2:1,agentCapabilities:{loadSession:false},agentInfo:{name:'test-fixture',version:'1'},authMethods:needsCodexAuth?[{id:'api-key',name:'API Key'}]:[]}});
+ if(m.method==='authenticate'){
+  authenticated=needsCodexAuth&&m.params?.methodId==='api-key'&&process.env.CODEX_API_KEY==='fixture-operator-credential';
+  return authenticated?send({id:m.id,result:{}}):send({id:m.id,error:{code:-32000,message:'Authentication required'}});
+ }
+ if(m.method==='session/new'){
+  if((needsCodexAuth&&!authenticated)||(needsClaudeAuth&&process.env.ANTHROPIC_API_KEY!=='fixture-operator-credential'))
+   return send({id:m.id,error:{code:-32000,message:'Authentication required'}});
+  return send({id:m.id,result:{sessionId:'fixture'}});
+ }
  if(m.method==='session/cancel')return;
  if(m.method==='session/prompt'){
   if(mode==='hang')return;
+  if(mode==='auth-stream'){
+   send({method:'session/update',params:{sessionId:'fixture',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'early update'}}}});
+   setTimeout(()=>{
+    send({method:'session/update',params:{sessionId:'fixture',update:{sessionUpdate:'tool_call_update',toolCallId:'mock-tool-1',title:'fixture tool',kind:'execute',status:'completed'}}});
+    send({id:m.id,result:{stopReason:'end_turn'}});
+   },450);
+   return;
+  }
   if(mode==='malformed'){process.stdout.write('not json\n');return;}
   if(mode==='truncated'){process.stdout.write('{"jsonrpc":');process.exit(1);}
   if(mode==='unknown'){send({id:100,method:'fs/read_text_file',params:{sessionId:'fixture',path:'/etc/passwd'}});return;}

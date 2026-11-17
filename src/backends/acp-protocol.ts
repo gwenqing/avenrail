@@ -5,8 +5,8 @@ export class AcpPeer {
  private pending=new Map<number,{method:string;resolve:(v:any)=>void;reject:(e:Error)=>void}>();
  private failure?:Error;private session?:string;private phase='setup';
  output='';events:any[]=[];permissionDenied=false;
- private write:(line:string)=>void;private maxBytes:number;
- constructor(write:(line:string)=>void,maxBytes=16*1024*1024){this.write=write;this.maxBytes=maxBytes;}
+ private write:(line:string)=>void;private maxBytes:number;private onUpdate?:(update:any)=>void;
+ constructor(write:(line:string)=>void,maxBytes=16*1024*1024,onUpdate?:(update:any)=>void){this.write=write;this.maxBytes=maxBytes;this.onUpdate=onUpdate;}
  request(method:string,params:any):Promise<any>{
   if(this.failure)return Promise.reject(this.failure);
   if(method==='session/prompt'){if(params.sessionId!==this.session)return Promise.reject(Error('ACP prompt session mismatch'));this.phase='prompt';}
@@ -36,7 +36,7 @@ export class AcpPeer {
      if(u.content?.type!=='text'||typeof u.content.text!=='string')throw Error('Unsupported ACP output content');
      this.output+=u.content.text;
     }
-    this.events.push(u);return;
+    this.onUpdate?.(u);this.events.push(u);return;
    }
    if(m.id!==undefined){
     if(typeof m.id!=='number'&&typeof m.id!=='string')throw Error('Invalid ACP request ID');

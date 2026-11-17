@@ -90,6 +90,14 @@ export class SupervisorProgress {
  }
  event(e:any){
   if(!e||typeof e!=='object')return;
+  if(e.type==='acp-update'){
+   const u=e.update;
+   // Text and in-progress chatter are activity, not task progress.
+   if(u?.sessionUpdate==='agent_message_chunk')this.activity();
+   if(['tool_call','tool_call_update'].includes(u?.sessionUpdate)&&u?.status==='completed'&&!u?.error)
+    this.eventProgress('acp-tool-complete',{id:u.toolCallId,title:u.title,kind:u.kind});
+   return;
+  }
   // Codex JSONL. Started/updated items, reasoning, error text and retry chatter
   // alone are liveness. A tool must actually finish successfully to advance.
   if(e.type==='item.completed'){
@@ -164,6 +172,7 @@ export class SupervisorEventTail {
 export class SupervisorProgressMonitor {
  private stamps=new Map<string,string>();
  private tail=new SupervisorEventTail();
+ private acpTail=new SupervisorEventTail();
  readonly progress:SupervisorProgress;
  constructor(now?:()=>number){this.progress=new SupervisorProgress(now);}
  private async changed(file:string){
@@ -188,6 +197,9 @@ export class SupervisorProgressMonitor {
    const call=path.join(runRoot,'calls',latest),stdout=path.join(call,'stdout.jsonl');
    await this.changed(path.join(call,'stderr.log'));await this.changed(stdout);
    await this.tail.poll(stdout,e=>this.progress.event(e));
+   const acpEvents=path.join(call,'acp-events.jsonl');
+   await this.changed(acpEvents);
+   await this.acpTail.poll(acpEvents,e=>this.progress.event(e));
    await this.json(path.join(call,'summary.json'),s=>this.progress.summary(latest,s));
   }
   const dirs=await fs.readdir(path.join(runRoot,'verifications')).catch(error=>{if(absent(error))return [];throw error;});
