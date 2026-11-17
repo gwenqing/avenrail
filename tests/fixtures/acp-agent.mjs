@@ -5,9 +5,16 @@ const mode=process.argv[2]??'happy';
 const needsCodexAuth=['auth-codex','auth-stream'].includes(mode);
 const needsClaudeAuth=mode==='auth-claude';
 let authenticated=false;
+let permissionPromptId;
 const send=m=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...m})+'\n');
 readline.createInterface({input:process.stdin}).on('line',line=>{
- const m=JSON.parse(line);if(m.method==='initialize')return send({id:m.id,result:{protocolVersion:mode==='version'?2:1,agentCapabilities:{loadSession:false},agentInfo:{name:'test-fixture',version:'1'},authMethods:needsCodexAuth?[{id:'api-key',name:'API Key'}]:[]}});
+ const m=JSON.parse(line);
+ if(mode==='permission-safe'&&m.id===101&&m.result){
+  const accepted=m.result.outcome?.optionId==='allow-once';
+  if(accepted)fs.writeFileSync('artifact.txt','permission approved');
+  send({id:permissionPromptId,result:{stopReason:accepted?'end_turn':'cancelled'}});return;
+ }
+ if(m.method==='initialize')return send({id:m.id,result:{protocolVersion:mode==='version'?2:1,agentCapabilities:{loadSession:false},agentInfo:{name:'test-fixture',version:'1'},authMethods:needsCodexAuth?[{id:'api-key',name:'API Key'}]:[]}});
  if(m.method==='authenticate'){
   authenticated=needsCodexAuth&&m.params?.methodId==='api-key'&&process.env.CODEX_API_KEY==='fixture-operator-credential';
   return authenticated?send({id:m.id,result:{}}):send({id:m.id,error:{code:-32000,message:'Authentication required'}});
@@ -20,6 +27,11 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
  if(m.method==='session/cancel')return;
  if(m.method==='session/prompt'){
   if(mode==='hang')return;
+  if(mode==='permission-safe'){
+   permissionPromptId=m.id;
+   send({id:101,method:'session/request_permission',params:{sessionId:'fixture',toolCall:{toolCallId:'fixture-tool'},options:[{optionId:'allow-once',name:'Allow this operation',kind:'allow_once'},{optionId:'allow-always',name:'Always allow',kind:'allow_always'}]}});
+   return;
+  }
   if(mode==='auth-stream'){
    send({method:'session/update',params:{sessionId:'fixture',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'early update'}}}});
    setTimeout(()=>{

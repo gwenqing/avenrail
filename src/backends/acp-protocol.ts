@@ -4,9 +4,9 @@ export class AcpPeer {
  private decoder=new StringDecoder('utf8');private buffer='';private bytes=0;private next=1;
  private pending=new Map<number,{method:string;resolve:(v:any)=>void;reject:(e:Error)=>void}>();
  private failure?:Error;private session?:string;private phase='setup';
- output='';events:any[]=[];permissionDenied=false;
- private write:(line:string)=>void;private maxBytes:number;private onUpdate?:(update:any)=>void;
- constructor(write:(line:string)=>void,maxBytes=16*1024*1024,onUpdate?:(update:any)=>void){this.write=write;this.maxBytes=maxBytes;this.onUpdate=onUpdate;}
+ output='';events:any[]=[];permissionDenied=false;approvedPermissions=0;
+ private write:(line:string)=>void;private maxBytes:number;private onUpdate?:(update:any)=>void;private sandboxedOnce:boolean;
+ constructor(write:(line:string)=>void,maxBytes=16*1024*1024,onUpdate?:(update:any)=>void,sandboxedOnce=false){this.write=write;this.maxBytes=maxBytes;this.onUpdate=onUpdate;this.sandboxedOnce=sandboxedOnce;}
  request(method:string,params:any):Promise<any>{
   if(this.failure)return Promise.reject(this.failure);
   if(method==='session/prompt'){if(params.sessionId!==this.session)return Promise.reject(Error('ACP prompt session mismatch'));this.phase='prompt';}
@@ -42,6 +42,12 @@ export class AcpPeer {
     if(typeof m.id!=='number'&&typeof m.id!=='string')throw Error('Invalid ACP request ID');
     if(m.method==='session/request_permission'){
      if(this.phase!=='prompt'||m.params?.sessionId!==this.session)throw Error('Unexpected ACP permission request');
+     // An explicit operator policy can approve a single tool operation only.
+     // OS sandboxing still enforces the actual file/network boundary.
+     const options=m.params?.options;
+     const allowed=this.sandboxedOnce&&this.approvedPermissions<64&&typeof m.params?.toolCall?.toolCallId==='string'&&Array.isArray(options)?
+      options.find((o:any)=>o?.kind==='allow_once'&&typeof o.optionId==='string'&&o.optionId.length>0&&o.optionId.length<=128):undefined;
+     if(allowed){this.approvedPermissions++;this.send({jsonrpc:'2.0',id:m.id,result:{outcome:{outcome:'selected',optionId:allowed.optionId}}});return;}
      this.permissionDenied=true;this.send({jsonrpc:'2.0',id:m.id,result:{outcome:{outcome:'cancelled'}}});return;
     }
     this.send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'Client capability not available'}});

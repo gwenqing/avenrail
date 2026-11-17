@@ -91,3 +91,17 @@ test('ACP progress is appended before end_turn and a completed tool update advan
   assert.equal((await fs.readFile(eventFile,'utf8')).includes(token),false);
  }finally{await fs.rm(p.root,{recursive:true,force:true});}
 });
+
+test('explicit ACP sandboxed-once policy approves only one-time tool permission; deny remains default',async()=>{
+ const p=await prepare('codex','permission-safe');
+ try{
+  const safe:AcpConfig={...p.config,auth:undefined,network:'none',permissionPolicy:'sandboxed-once'};
+  const approved=await executeAcp(p.options,safe,{isolation:passthrough});
+  assert.equal(approved.status,'GENERATED',approved.error);
+  assert.equal(approved.approvedPermissions,1);
+  assert.equal(await fs.readFile(path.join(p.work,'artifact.txt'),'utf8'),'permission approved');
+  const denied=await executeAcp({...p.options,dir:path.join(p.root,'denied')},{...safe,permissionPolicy:'deny'},{isolation:passthrough});
+  assert.equal(denied.status,'BLOCKED');
+  assert.equal(denied.approvedPermissions,0);
+ }finally{await fs.rm(p.root,{recursive:true,force:true});}
+});

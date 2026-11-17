@@ -21,7 +21,8 @@ The explicit config is trusted operator configuration, not model-generated conte
   "readRoots": ["/absolute/adapters/node_modules"],
   "network": "none",
   "adapterVersion": "2.6.0",
-  "auth": {"kind": "api-key-file", "file": "/absolute/private/acp-codex-key"}
+  "auth": {"kind": "api-key-file", "file": "/absolute/private/acp-codex-key"},
+  "permissionPolicy": "sandboxed-once"
 }
 ```
 
@@ -32,12 +33,13 @@ The explicit config is trusted operator configuration, not model-generated conte
 - Create a key file outside the Avenrail task workspace and control/data directory. It must be an **owner-owned regular file with mode 0600** (no symlinks), contain one token with no whitespace, and be no larger than 8 KiB. Avenrail opens it with `O_NOFOLLOW` and checks ownership and permissions. Never put a key in the ACP config JSON, argv, `--env-file`, a Git repository, or the task prompt.
 - Codex: `auth.kind=api-key-file` injects `CODEX_API_KEY` **only** in the trusted adapter process environment, disables browser login, and performs the advertised ACP v1 `authenticate({methodId:'api-key'})` before session creation. Claude: injects `ANTHROPIC_API_KEY` in its adapter process environment; no unsupported authenticate call is sent. A rotated secret changes the transport identity and invalidates reusable verification on resume.
 - **Security limitation:** An adapter can pass its environment to spawned commands. Therefore a key supplied here is **not isolated from code executed by that trusted adapter**. Use only a trusted, pinned adapter and an expendable scoped API key; never use a privileged organizational key or untrusted task/repository under this mode. A separate host-side credential broker and network mediation will be required for production-grade secret isolation. An authorized model connection is not proof of agent completion.
-- This path does not inherit the host `HOME` or existing provider login; it does not weaken the default fail-closed sandbox. Unauthenticated `network:none` probes still work as before.
+- `permissionPolicy` defaults to `deny`. An operator may explicitly select `sandboxed-once`: only advertised `allow_once` choices are auto-approved, with a hard cap of 64 per Executor call. Persistent approvals (`allow_always`) and undeclared client terminal/file tools are never granted. **This authorizes agent actions inside the OS sandbox, including destructive changes to the task workspace; it is not safe for untrusted code or high-value credentials.** A request without an `allow_once` option remains blocked.
+- This path does not inherit the host `HOME` or existing provider login; it does not weaken the existing OS sandbox. Unauthenticated `network:none` probes still work as before.
 
 ## Fail-closed boundaries
 
 - The **entire adapter and its descendants** run under the existing Codex OS sandbox and owned-process machinery. Native tools inside an adapter cannot escape this outer filesystem/network boundary. ACP permission messages alone are not a sandbox. There is no bare-process fallback.
-- No client filesystem/terminal capabilities or MCP servers are advertised. Permission requests return cancelled and prevent signing the role as generated. Unsupported client requests, malformed frames, oversized output, mismatched sessions, unsupported protocol versions and incomplete responses fail closed. Accepted `session/update` messages are appended incrementally to private per-call `acp-events.jsonl` as `{type:'acp-update',at,seq,update}`, and can be tailed while a role is running. The Supervisor recognizes successful ACP tool completions as progress, but text chunks alone are not task progress. This is a local event stream, **not yet a Platform push API**.
+- No client filesystem/terminal capabilities or MCP servers are advertised. Permission requests are cancelled by default; only an explicit trusted `permissionPolicy:sandboxed-once` authorizes bounded single-use approvals inside the OS sandbox. Unsupported client requests, malformed frames, oversized output, mismatched sessions, unsupported protocol versions and incomplete responses fail closed. Accepted `session/update` messages are appended incrementally to private per-call `acp-events.jsonl` as `{type:'acp-update',at,seq,update}`, and can be tailed while a role is running. The Supervisor recognizes successful ACP tool completions as progress, but text chunks alone are not task progress. This is a local event stream, **not yet a Platform push API**.
 - On `end_turn`, Avenrail terminates the owned process tree and requires stop evidence. `end_turn` itself is never stop evidence. Cancellation and an independent protocol deadline enter cleanup even when an RPC never resolves.
 - Fresh ACP sessions and adapter configuration directories are created per executor call. No native session is passed to ACP; no ACP session is returned for reuse. Checkpoint restoration and transport/config identity changes invalidate old sessions and verification. The ordinary task handoff supplies context instead of opaque session loading.
 - Explicit `--model` and schema-constrained ACP requests are unsupported and rejected. No silent native fallback occurs after ACP starts. Use native transport for model selection.
@@ -52,7 +54,7 @@ node --import tsx --test tests/unit/acp.test.ts tests/unit/acp-auth-stream.test.
 node --import tsx tests/native/acp-smoke.ts
 ```
 
-The unit suites use synthetic ACP processes and a **test-only passthrough isolation dependency**, covering protocol state, refusal paths, cancellation, deadline, descendant cleanup, fresh session policy and transport switching; the added suite covers operator-secret file validation, opt-in mock authentication and live JSONL updates. It does not claim sandbox or vendor authentication evidence.
+The unit suites use synthetic ACP processes and a **test-only passthrough isolation dependency**, covering protocol state, refusal paths, cancellation, deadline, descendant cleanup, fresh session policy and transport switching; the added suite covers operator-secret file validation, opt-in mock authentication, bounded sandboxed-once permissions and live JSONL updates. It does not claim sandbox or vendor authentication evidence.
 
 The explicit native smoke uses the **real macOS OS sandbox** plus a synthetic ACP agent. It verifies that an artifact can be written inside the work directory, an outside write is denied, and the adapter stops after end_turn. It does not invoke a vendor model or consume model quota. macOS sandbox/process privileges are required; permission denial is a blocked test, never a pass.
 

@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import type {BackendId} from './types.js';
 
 export type AcpAuth={kind:'api-key-file';file:string};
-export type AcpConfig={provider:BackendId;argv:string[];readRoots:string[];network:'none'|'model';adapterVersion:string;auth?:AcpAuth};
+export type AcpConfig={provider:BackendId;argv:string[];readRoots:string[];network:'none'|'model';adapterVersion:string;auth?:AcpAuth;permissionPolicy?:'deny'|'sandboxed-once'};
 
 export async function readAcpApiKey(auth:AcpAuth,work?:string):Promise<string> {
  const file=path.resolve(auth.file);
@@ -30,10 +30,11 @@ export async function loadAcpConfig(file:string,provider:BackendId){
  const raw=await fs.readFile(file,'utf8');if(raw.length>65536)throw Error('ACP config too large');
  const value=JSON.parse(raw);
  const auth=value?.auth;
- if(!value||Array.isArray(value)||Object.keys(value).some(k=>!['provider','argv','readRoots','network','adapterVersion','auth'].includes(k))||value.provider!==provider||
+ if(!value||Array.isArray(value)||Object.keys(value).some(k=>!['provider','argv','readRoots','network','adapterVersion','auth','permissionPolicy'].includes(k))||value.provider!==provider||
  !Array.isArray(value.argv)||!value.argv.length||value.argv.some((s:unknown)=>typeof s!=='string'||s.includes('\0'))||!path.isAbsolute(value.argv[0])||
  !Array.isArray(value.readRoots)||value.readRoots.some((s:unknown)=>typeof s!=='string'||!path.isAbsolute(s))||
  !['none','model'].includes(value.network)||typeof value.adapterVersion!=='string'||!value.adapterVersion.trim()||
+ (value.permissionPolicy!==undefined&&!['deny','sandboxed-once'].includes(value.permissionPolicy))||
  (auth!==undefined&&(!auth||Array.isArray(auth)||Object.keys(auth).some(k=>!['kind','file'].includes(k))||
  auth.kind!=='api-key-file'||typeof auth.file!=='string'||!path.isAbsolute(auth.file)||value.network!=='model')))
  throw Error('Invalid ACP config: provider, absolute argv/readRoots, network, adapterVersion and optional model-network auth file required');

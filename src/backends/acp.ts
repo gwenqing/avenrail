@@ -48,7 +48,7 @@ export async function executeAcp(input:NativeRequest,config:AcpConfig,dependenci
   proc=(dependencies.start??startCommand)({work:input.work,readRoots:config.readRoots,writeRoots:[input.work],denyRoots:[input.controlRoot??input.dir],taskEnvironment:env,adapterEnvironment,
    logDir:path.join(input.dir,'process'),deadline:()=>input.deadline,signal:input.signal,isolation:dependencies.isolation??acpIsolation(config),onStop:confirmed=>{result.stopConfirmed=confirmed;}},
    {argv:config.argv,cwd:input.work,timeoutMs:Number.isFinite(input.deadline)?Math.max(1,input.deadline-Date.now()):2147483647,maxOutputBytes:16*1024*1024},
-   {connect:stream=>{stream.on('error',e=>peer?.fail(e));peer=new AcpPeer(line=>{if(!stream.writable)throw Error('ACP stdin closed');stream.write(line);},16*1024*1024,onUpdate);},stdout:bytes=>peer!.receive(bytes)});
+   {connect:stream=>{stream.on('error',e=>peer?.fail(e));peer=new AcpPeer(line=>{if(!stream.writable)throw Error('ACP stdin closed');stream.write(line);},16*1024*1024,onUpdate,config.permissionPolicy==='sandboxed-once');},stdout:bytes=>peer!.receive(bytes)});
   result.pid=proc.pid;
   proc.owned.close.then(()=>peer!.close(),e=>peer!.fail(e));
   abort=()=>{try{if(session)peer!.notify('session/cancel',{sessionId:session});}catch{}peer!.fail(Error('ACP cancelled'));};
@@ -89,6 +89,7 @@ export async function executeAcp(input:NativeRequest,config:AcpConfig,dependenci
  result.status=!result.stopConfirmed?'STOP_UNCONFIRMED':input.signal.aborted?'CANCELLED':Date.now()>=input.deadline?'DEADLINE':error?'BLOCKED':complete?'GENERATED':'BLOCKED';
  result.sessionPolicy='fresh-per-role'; // Deliberately no threadId: do not persist an unusable ACP session.
  result.eventsFile=eventFile;result.eventCount=eventCount;result.authentication=apiKey?'operator-api-key-file':'none';
+ result.approvedPermissions=peer?.approvedPermissions??0;result.permissionPolicy=config.permissionPolicy??'deny';
  if(result.status==='BLOCKED')result.failure={category:/Authentication required|authentication|auth file|API key/i.test(String(error))?'AUTH':'ACP_PROTOCOL_OR_CONFIGURATION',necessaryCondition:'Inspect ACP evidence and provide a compatible sandboxed adapter; no native fallback or permission widening was attempted.'};
  try{await fs.mkdir(input.dir,{recursive:true});await fs.writeFile(path.join(input.dir,'acp-events.json'),redact(JSON.stringify(peer?.events??[])),{mode:0o600});await fs.writeFile(path.join(input.dir,'summary.json'),JSON.stringify(result,null,2));}catch(e){result.persistenceError=String(e);if(result.status==='GENERATED')result.status='ERROR';}
  return result;
