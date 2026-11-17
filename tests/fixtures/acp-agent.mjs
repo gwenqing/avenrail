@@ -7,8 +7,10 @@ const needsClaudeAuth=mode==='auth-claude';
 let authenticated=false;
 let permissionPromptId;
 const send=m=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...m})+'\n');
+if(mode==='sandbox')fs.writeFileSync('fixture-protocol-received.log','STARTED\n');
 readline.createInterface({input:process.stdin}).on('line',line=>{
  const m=JSON.parse(line);
+ if(mode==='sandbox')fs.appendFileSync('fixture-protocol-received.log',String(m.method??'response')+'\n');
  if(mode==='permission-safe'&&m.id===101&&m.result){
   const accepted=m.result.outcome?.optionId==='allow-once';
   if(accepted)fs.writeFileSync('artifact.txt','permission approved');

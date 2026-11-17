@@ -20,6 +20,8 @@ try{
      if(stderr!==null)console.error(JSON.stringify({kind:'ACP_SANDBOX_STDERR',file,stderr:stderr.slice(-12000)}));
    }
    console.error(JSON.stringify({kind:'ACP_RESULT',status:r.status,error:r.error,stopConfirmed:r.stopConfirmed,pid:r.pid,processEvidence:r.processEvidence??null}));
+   const received=await fs.readFile(path.join(work,'fixture-protocol-received.log'),'utf8').catch(()=>null);
+   console.error(JSON.stringify({kind:'ACP_FIXTURE_RECEIVED_METHODS',received}));
  }
  assert.equal(r.status,'GENERATED',JSON.stringify(r));assert.equal(r.stopConfirmed,true);
  assert.equal(await fs.readFile(path.join(work,'artifact.txt'),'utf8'),'fixture artifact');
