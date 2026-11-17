@@ -23,6 +23,23 @@ const line=JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protoc
 const lease=await acquireLease(path.join(root,'state'),'acp-start-command-smoke');
 try{
  await inProcessScope(lease.scope,async()=>{
+ // First isolate the Python process guardian from Codex/Bubblewrap.
+ let echo='';
+ const passthrough={id:'test-passthrough',launch(input:any){return {executable:input.argv[0],argv:input.argv.slice(1)};}};
+ let resolveEcho:(value:string)=>void=()=>{};
+ const echoPromise=new Promise<string>(resolve=>{resolveEcho=resolve;});
+ const echoProc=startCommand({
+  work,readRoots:[],writeRoots:[work],denyRoots:[call],adapterTempDir:temp,
+  deadline:()=>Date.now()+8000,signal:signal.signal,onStop:()=>{},isolation:passthrough
+ },{argv:[process.execPath,'-e',"process.stdin.once('data',b=>{process.stdout.write('GUARD_ECHO:'+b.toString());process.exit(0)})"],cwd:work,timeoutMs:5000},{
+  connect(stream){stream.write('GUARD_PING\\n');},
+  stdout(bytes){echo+=bytes.toString();if(echo.includes('GUARD_ECHO:'))resolveEcho(echo);}
+ });
+ const echoText=await Promise.race([echoPromise,new Promise<string>(resolve=>setTimeout(()=>resolve('TIMEOUT'),2500))]);
+ const echoEvidence=await echoProc.finish();
+ console.log(JSON.stringify({processSupervisorStdin:echoText,stopConfirmed:echoEvidence.confirmed,exit:echoEvidence.exit}));
+ assert.match(echoText,/GUARD_ECHO:GUARD_PING/);
+ assert.equal(echoEvidence.confirmed,true);
  const proc=startCommand({
   work,readRoots:config.readRoots,writeRoots:[work],denyRoots:[call],
   taskEnvironment:{CODEX_HOME:codexHome,CLAUDE_CONFIG_DIR:claudeHome},
