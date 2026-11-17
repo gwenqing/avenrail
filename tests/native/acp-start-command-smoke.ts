@@ -9,7 +9,8 @@ import {inProcessScope} from '../../src/runtime/process-scope.js';
 import {acquireLease} from '../../src/workspace/workspace.js';
 import {acpIsolation} from '../../src/backends/acp.js';
 
-const root=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'avenrail-acp-start-command-')));
+const testRoot=process.env.AVENRAIL_TEST_ROOT??tmpdir();
+const root=await fs.realpath(await fs.mkdtemp(path.join(testRoot,'avenrail-acp-start-command-')));
 const work=path.join(root,'work'),call=path.join(root,'call'),runtime=path.join(work,'.acp-runtime-fixture');
 const codexHome=path.join(runtime,'codex'),claudeHome=path.join(runtime,'claude'),temp=path.join(runtime,'tmp');
 await Promise.all([work,call,codexHome,claudeHome,temp].map(p=>fs.mkdir(p,{recursive:true})));

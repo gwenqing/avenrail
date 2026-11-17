@@ -107,3 +107,5 @@ The Docker workflow verifies direct Codex input, direct fixture protocol,
 process-supervisor stdin forwarding, Avenrail `startCommand` framing, and the
 full ACP filesystem-isolation smoke. It remains a CI-only nested-sandbox
 profile with the security limitations described above.
+
+The native Docker probes set `AVENRAIL_TEST_ROOT=/workspace` deliberately. The `/tmp` deny rule is intended to prevent writes outside the task's explicitly granted workspace; placing the test workspace itself under `/tmp` would correctly be rejected. Production workers should likewise mount the project at an explicit workspace path (for example `/workspace/project`) and keep task state outside the writable project tree.

@@ -82,6 +82,7 @@ jobs:
             --cap-add NET_ADMIN --cap-add NET_RAW \
             --security-opt seccomp=unconfined \
             --security-opt apparmor=unconfined \
+            --env AVENRAIL_TEST_ROOT=/workspace \
             --workdir /opt/avenrail --entrypoint node avenrail-acp:ci \
             --import tsx tests/native/acp-start-command-smoke.ts
       - name: Execute ACP protocol and filesystem isolation inside Docker
@@ -95,6 +96,7 @@ jobs:
             --cap-add NET_ADMIN --cap-add NET_RAW \
             --security-opt seccomp=unconfined \
             --security-opt apparmor=unconfined \
+            --env AVENRAIL_TEST_ROOT=/workspace \
             --workdir /opt/avenrail \
             --entrypoint node \
             avenrail-acp:ci \

@@ -14,7 +14,8 @@ if(!providerName||!configFile||!path.isAbsolute(configFile))
 const provider=backendId(providerName);
 const {config}=await loadAcpConfig(configFile,provider);
 if(config.network!=='model'||!config.auth)throw Error('Real-model smoke requires an explicit private operator API-key file and restricted model network');
-const root=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'avenrail-acp-live-')));
+const testRoot=process.env.AVENRAIL_TEST_ROOT??tmpdir();
+const root=await fs.realpath(await fs.mkdtemp(path.join(testRoot,'avenrail-acp-live-')));
 const work=path.join(root,'work'),dir=path.join(root,'call');
 await fs.mkdir(work,{mode:0o700});
 const expected='AVENRAIL_ACP_LIVE_PROBE_OK';

@@ -7,7 +7,8 @@ import {fileURLToPath} from 'node:url';
 import {executeAcp} from '../../src/backends/acp.js';
 import {inProcessScope} from '../../src/runtime/process-scope.js';
 import {acquireLease} from '../../src/workspace/workspace.js';
-const root=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'avenrail-acp-native-')));
+const testRoot=process.env.AVENRAIL_TEST_ROOT??tmpdir();
+const root=await fs.realpath(await fs.mkdtemp(path.join(testRoot,'avenrail-acp-native-')));
 const work=path.join(root,'work'),outside=path.join(root,'forbidden');await fs.mkdir(work);
 const lease=await acquireLease(path.join(root,'state'),'acp-native-smoke');
 try{
