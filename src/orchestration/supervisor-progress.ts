@@ -197,8 +197,8 @@ export class SupervisorProgressMonitor {
    const call=path.join(runRoot,'calls',latest),stdout=path.join(call,'stdout.jsonl');
    await this.changed(path.join(call,'stderr.log'));await this.changed(stdout);
    await this.tail.poll(stdout,e=>this.progress.event(e));
+   // The independent ACP tail consumes real updates without doubling fs.stat on native calls.
    const acpEvents=path.join(call,'acp-events.jsonl');
-   await this.changed(acpEvents);
    await this.acpTail.poll(acpEvents,e=>this.progress.event(e));
    await this.json(path.join(call,'summary.json'),s=>this.progress.summary(latest,s));
   }

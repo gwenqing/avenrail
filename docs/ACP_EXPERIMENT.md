@@ -69,6 +69,17 @@ node --import tsx tests/native/acp-adapter-probe.ts codex /absolute/package/dist
 node --import tsx tests/native/acp-adapter-probe.ts claude /absolute/package/dist/index.js 0.107.0
 ```
 
+### Manual authenticated model smoke (not CI)
+
+After installing a **trusted pinned official adapter**, creating the private 0600 API-key file, and setting `auth`, `network: "model"`, and optionally `permissionPolicy: "sandboxed-once"` in the ACP config, run:
+
+```sh
+node --import tsx tests/native/acp-live-smoke.ts codex /absolute/acp.json
+# Or: node --import tsx tests/native/acp-live-smoke.ts claude /absolute/acp-claude.json
+```
+
+This probe has a three-minute deadline and asks the real model to write a fixed sentinel file inside the sandbox. It emits `modelExecutionVerified: true` **only** when the ACP role finishes, process cleanup is confirmed and the file content matches. All evidence remains in the printed temporary directory. No credential material is copied into Git or sent as CLI arguments. A successful smoke **does not** establish general task success, a full Controller→Verifier→Delivery run, or safety against malicious adapters. Real authenticated model execution has **not been performed as part of this PR**; run it explicitly on your worker with disposable credentials.
+
 The probe's zero exit status means **only** agentInfo was received and process cleanup confirmed. Inspect `roleStatus` and `modelExecutionVerified`; it deliberately retains failure evidence. A future upstream-style local mock-model test needs an explicit loopback/provider configuration, which this experiment does not grant, and would still not constitute real model verification.
 
 Baseline regression on macOS (before the auth/event changes): `npm run build`, all **324** tests in `npm test`, and `git diff --check` passed. Re-run the updated CI after any new commit; do not treat baseline results as verification of new code. The two official adapter probes are separate from that count. The native fixture smoke separately passed actual filesystem isolation and cleanup.

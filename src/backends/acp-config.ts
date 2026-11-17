@@ -6,11 +6,14 @@ import type {BackendId} from './types.js';
 export type AcpAuth={kind:'api-key-file';file:string};
 export type AcpConfig={provider:BackendId;argv:string[];readRoots:string[];network:'none'|'model';adapterVersion:string;auth?:AcpAuth;permissionPolicy?:'deny'|'sandboxed-once'};
 
-export async function readAcpApiKey(auth:AcpAuth,work?:string):Promise<string> {
- const file=path.resolve(auth.file);
- if(work){const relative=path.relative(path.resolve(work),file);
+export async function readAcpApiKey(auth:AcpAuth,work?:string,controlRoot?:string):Promise<string> {
+ const file=path.resolve(auth.file),actualFile=await fs.realpath(file);
+ for(const root of [work,controlRoot]){
+  if(!root)continue;
+  const actualRoot=await fs.realpath(root).catch(()=>path.resolve(root));
+  const relative=path.relative(actualRoot,actualFile);
   if(!relative||relative!=='..'&&!relative.startsWith('..'+path.sep)&&!path.isAbsolute(relative))
-   throw Error('ACP auth file must be outside the task workspace');
+   throw Error('ACP auth file must be outside the task workspace and control directory');
  }
  // O_NOFOLLOW plus descriptor-based checks avoid symlink swaps between stat and read.
  const handle=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW);

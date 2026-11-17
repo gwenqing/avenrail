@@ -36,7 +36,7 @@ export async function executeAcp(input:NativeRequest,config:AcpConfig,dependenci
   if(input.model)throw Error('ACP model selection is not implemented; use native default or adapter configuration');
   input.signal.throwIfAborted();if(Date.now()>=input.deadline)throw Error('ACP deadline reached');
   if(config.auth&&config.network!=='model')throw Error('ACP API key authentication requires restricted model network');
-  apiKey=config.auth?await readAcpApiKey(config.auth,input.work):undefined;
+  apiKey=config.auth?await readAcpApiKey(config.auth,input.work,input.controlRoot):undefined;
   await fs.mkdir(input.dir,{recursive:true});await fs.writeFile(path.join(input.dir,'input.md'),input.prompt,{flag:'wx'});
   await fs.writeFile(eventFile,'',{flag:'wx',mode:0o600});
   const home=await fs.mkdtemp(path.join(input.work,'.acp-runtime-')); result.profilePolicy='fresh-per-role';

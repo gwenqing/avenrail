@@ -25,6 +25,7 @@ test('operator ACP key file enforces private ownership, symlink denial, work sep
   const file=path.join(p.root,'config.json');await fs.writeFile(file,JSON.stringify(p.config));
   const one=await loadAcpConfig(file,'codex');
   assert.equal(await readAcpApiKey(p.config.auth!,p.work),token);
+  await assert.rejects(readAcpApiKey(p.config.auth!,p.work,p.root),/outside/);
   assert.ok(one.identity.startsWith('acp-v1:'));
   await fs.writeFile(p.secretFile,token+'-rotated');
   const two=await loadAcpConfig(file,'codex');
