@@ -63,7 +63,10 @@ try{
  const responseText=await Promise.race([response,new Promise<string>(resolve=>setTimeout(()=>resolve('TIMEOUT'),7000))]);
  try{evidence=await proc.finish();}catch(e){finishError=String(e);}
  const methods=await fs.readFile(path.join(work,'fixture-protocol-received.log'),'utf8').catch(()=>null);
- const report={response:responseText,received,writeReturn,writeCallback,stdout:output.slice(-4000),stderr:stderr.slice(-4000),methods,stopConfirmed:evidence?.confirmed,exit:evidence?.exit,finishError};
+ const processLogs=await Promise.all((await fs.readdir(path.join(call,'process')).catch(()=>[])).map(async name=>({
+  name,stderr:await fs.readFile(path.join(call,'process',name,'stderr.log'),'utf8').catch(()=>''),stdout:await fs.readFile(path.join(call,'process',name,'stdout.log'),'utf8').catch(()=>'')
+ })));
+ const report={response:responseText,received,writeReturn,writeCallback,stdout:output.slice(-4000),stderr:stderr.slice(-4000),methods,processLogs,stopConfirmed:evidence?.confirmed,exit:evidence?.exit,finishError};
  console.log(JSON.stringify(report,null,2));
  assert.equal(received,true,JSON.stringify(report));
  assert.equal(evidence?.confirmed,true,JSON.stringify(report));
