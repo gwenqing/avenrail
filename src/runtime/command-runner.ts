@@ -17,7 +17,7 @@ export function startCommand(input:RunnerContext,request:CommandInput,transport?
  for(const [key,value] of Object.entries(request.env??{})){if(!['PORT','HOST','DATA_DIR'].includes(key))throw Error('Unauthorized command environment name: '+key);env[key]=value;}
  // Trusted ACP adapter authentication only. Never propagate arbitrary host env.
  for(const [key,value] of Object.entries(input.adapterEnvironment??{})){
-  if(!['CODEX_API_KEY','ANTHROPIC_API_KEY','NO_BROWSER'].includes(key)||typeof value!=='string'||!value||value.includes('\\0'))
+  if(!['CODEX_API_KEY','ANTHROPIC_API_KEY','NO_BROWSER'].includes(key)||typeof value!=='string'||!value||value.includes('\0'))
    throw Error('Unauthorized adapter environment');
   env[key]=value;
  }

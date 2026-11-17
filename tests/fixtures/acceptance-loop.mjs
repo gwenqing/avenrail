@@ -1,6 +1,6 @@
 // Runtime wiring test only. Model, sandbox and process ownership are explicit stubs.
 // This does NOT establish native Codex performance, model judgment or macOS isolation.
-import {promises as fs} from 'node:fs';
+import {promises as fs,constants as fsConstants} from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -128,7 +128,7 @@ async function scenario(name){
   './process-scope.js':{inProcessScope:async(_scope,body)=>body()},
   './crash-recovery.js':{recoverInterruptedRun:async()=>{}},
   './dependencies.js':{prepareDependencies:async()=>({status:'NOT_NEEDED'}),prepareExecutorDependencies:async()=>({status:'NOT_NEEDED'})},
-  'node:fs':{promises:mappedFs},'node:path':{default:path},'node:url':{fileURLToPath},'node:crypto':{createHash,randomUUID},'node:child_process':{spawn},
+  'node:fs':{promises:mappedFs,constants:fsConstants},'node:path':{default:path},'node:url':{fileURLToPath},'node:crypto':{createHash,randomUUID},'node:child_process':{spawn},
   './plan-artifact.js':{readPlanArtifact:async(scratch,response)=>fs.readFile(path.join(scratch,response.planFile),'utf8')},
   './verification-tools.js':{planSchema:{required:['checks'],properties:{checks:{items:{required:['id'],properties:{id:{type:'string'}}}}}},webCheck:async()=>{throw Error('Unexpected web fixture');}},
   './command-runner.js':{commandRunner},
