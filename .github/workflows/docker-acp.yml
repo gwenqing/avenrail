@@ -1,0 +1,32 @@
+name: Docker ACP runtime smoke
+
+on:
+  push:
+    branches:
+      - feature/acp-executor
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-acp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docker host information
+        run: |
+          docker version
+          docker info --format '{{json .SecurityOptions}}'
+      - name: Build actual task runner image
+        run: docker build --pull --file runtime/Dockerfile --tag avenrail-acp:ci .
+      - name: Run compiled CLI in a container
+        run: docker run --rm --entrypoint node avenrail-acp:ci /opt/avenrail/lib/cli/cli.js version
+      - name: Execute ACP protocol and filesystem isolation inside Docker
+        run: |
+          timeout 180s docker run --rm \
+            --workdir /opt/avenrail \
+            --entrypoint node \
+            avenrail-acp:ci \
+            --import tsx tests/native/acp-smoke.ts
