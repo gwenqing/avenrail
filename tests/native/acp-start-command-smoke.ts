@@ -5,6 +5,8 @@ import {tmpdir} from 'node:os';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {startCommand} from '../../src/runtime/command-runner.js';
+import {inProcessScope} from '../../src/runtime/process-scope.js';
+import {acquireLease} from '../../src/workspace/workspace.js';
 import {acpIsolation} from '../../src/backends/acp.js';
 
 const root=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'avenrail-acp-start-command-')));
@@ -14,11 +16,13 @@ await Promise.all([work,call,codexHome,claudeHome,temp].map(p=>fs.mkdir(p,{recur
 const fixture=fileURLToPath(new URL('../fixtures/acp-agent.mjs',import.meta.url));
 const config={provider:'codex' as const,argv:[process.execPath,fixture,'sandbox'],readRoots:[path.dirname(fixture)],network:'none' as const,adapterVersion:'fixture-1'};
 const signal=new AbortController();
-let output='',stderr='',writeReturn:boolean|undefined,writeCallback:string|undefined,received=false;
+let output='',stderr='',writeReturn:boolean|undefined,writeCallback:string|undefined,received=false,finishError:string|undefined,evidence:any;
 let resolveResponse:(value:string)=>void=()=>{};
 const response=new Promise<string>(resolve=>{resolveResponse=resolve;});
 const line=JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:1}})+'\n';
+const lease=await acquireLease(path.join(root,'state'),'acp-start-command-smoke');
 try{
+ await inProcessScope(lease.scope,async()=>{
  const proc=startCommand({
   work,readRoots:config.readRoots,writeRoots:[work],denyRoots:[call],
   taskEnvironment:{CODEX_HOME:codexHome,CLAUDE_CONFIG_DIR:claudeHome},
@@ -40,10 +44,11 @@ try{
  });
  proc.owned.close.catch(()=>{});
  const responseText=await Promise.race([response,new Promise<string>(resolve=>setTimeout(()=>resolve('TIMEOUT'),7000))]);
- const evidence=await proc.finish();
+ try{evidence=await proc.finish();}catch(e){finishError=String(e);}
  const methods=await fs.readFile(path.join(work,'fixture-protocol-received.log'),'utf8').catch(()=>null);
- const report={response:responseText,received,writeReturn,writeCallback,stdout:output.slice(-4000),stderr:stderr.slice(-4000),methods,stopConfirmed:evidence.confirmed,exit:evidence.exit};
+ const report={response:responseText,received,writeReturn,writeCallback,stdout:output.slice(-4000),stderr:stderr.slice(-4000),methods,stopConfirmed:evidence?.confirmed,exit:evidence?.exit,finishError};
  console.log(JSON.stringify(report,null,2));
  assert.equal(received,true,JSON.stringify(report));
- assert.equal(evidence.confirmed,true,JSON.stringify(report));
-}finally{await fs.rm(root,{recursive:true,force:true});}
+ assert.equal(evidence?.confirmed,true,JSON.stringify(report));
+ });
+}finally{try{await lease.release();}finally{await fs.rm(root,{recursive:true,force:true});}}

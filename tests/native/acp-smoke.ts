@@ -5,12 +5,15 @@ import {tmpdir} from 'node:os';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {executeAcp} from '../../src/backends/acp.js';
+import {inProcessScope} from '../../src/runtime/process-scope.js';
+import {acquireLease} from '../../src/workspace/workspace.js';
 const root=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'avenrail-acp-native-')));
 const work=path.join(root,'work'),outside=path.join(root,'forbidden');await fs.mkdir(work);
+const lease=await acquireLease(path.join(root,'state'),'acp-native-smoke');
 try{
  const fixture=fileURLToPath(new URL('../fixtures/acp-agent.mjs',import.meta.url));
- const r=await executeAcp({work,dir:path.join(root,'call'),prompt:outside,deadline:Date.now()+20000,signal:new AbortController().signal,scoped:true,sandbox:'workspace-write'},
- {provider:'codex',argv:[process.execPath,fixture,'sandbox'],readRoots:[path.dirname(fixture)],network:'none',adapterVersion:'fixture-1'});
+ const r=await inProcessScope(lease.scope,()=>executeAcp({work,dir:path.join(root,'call'),prompt:outside,deadline:Date.now()+20000,signal:new AbortController().signal,scoped:true,sandbox:'workspace-write'},
+ {provider:'codex',argv:[process.execPath,fixture,'sandbox'],readRoots:[path.dirname(fixture)],network:'none',adapterVersion:'fixture-1'}));
  if(r.status!=='GENERATED'||!r.stopConfirmed){
    // Docker --rm removes the filesystem: print bounded raw failure evidence first.
    const dir=path.join(root,'call','process');
@@ -27,4 +30,4 @@ try{
  assert.equal(await fs.readFile(path.join(work,'artifact.txt'),'utf8'),'fixture artifact');
  assert.equal(await fs.stat(outside).then(()=>true,()=>false),false);
  console.log(JSON.stringify({status:'PASS',scope:'real OS sandbox + ACP protocol fixture, no vendor/model',stopConfirmed:r.stopConfirmed}));
-}finally{await fs.rm(root,{recursive:true,force:true});}
+}finally{try{await lease.release();}finally{await fs.rm(root,{recursive:true,force:true});}}
