@@ -83,3 +83,27 @@ ACP now uses a fresh, private `<work>/.acp-runtime-*/tmp` directory as
 `TMPDIR`, disjoint from its sibling `CODEX_HOME`. The runner verifies this
 path remains inside the authorized task work root, without inheriting the
 host's environment or widening the sandbox write roots.
+
+### Node stdio socket-to-pipe bridge
+
+The Docker probes established a second, independent issue after the outer
+namespace permissions were corrected. A direct `docker run -i codex sandbox`
+received an ACP JSON-RPC `initialize` request, but Codex launched through
+Node's `child_process.spawn()` did not. On Linux, the Node/libuv stdio handles
+observed at the Codex parent were Unix socketpair endpoints. The fixture
+started but received no request; the direct Docker invocation used a kernel
+pipe and returned the expected response.
+
+The Linux process guardian now bridges all three streams while retaining
+process ownership: it reads Node's stdin socket and forwards bytes into a real
+anonymous pipe connected to the sandboxed command; stdout and stderr use the
+reverse path. This keeps the task's JSON-RPC protocol on stdio and does not
+change the sandbox's filesystem/network policy. The bridge is active only for
+commands launched inside Avenrail's process-ownership scope (the normal
+`runNext` path); standalone native probes and the manual authenticated smoke
+must acquire a lease and use `inProcessScope`, just like production execution.
+
+The Docker workflow verifies direct Codex input, direct fixture protocol,
+process-supervisor stdin forwarding, Avenrail `startCommand` framing, and the
+full ACP filesystem-isolation smoke. It remains a CI-only nested-sandbox
+profile with the security limitations described above.

@@ -5,6 +5,8 @@ import {tmpdir} from 'node:os';
 import {loadAcpConfig} from '../../src/backends/acp-config.js';
 import {executeAcp} from '../../src/backends/acp.js';
 import {backendId} from '../../src/backends/types.js';
+import {inProcessScope} from '../../src/runtime/process-scope.js';
+import {acquireLease} from '../../src/workspace/workspace.js';
 
 const [providerName,configFile]=process.argv.slice(2);
 if(!providerName||!configFile||!path.isAbsolute(configFile))
@@ -16,19 +18,23 @@ const root=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'avenrail-acp-l
 const work=path.join(root,'work'),dir=path.join(root,'call');
 await fs.mkdir(work,{mode:0o700});
 const expected='AVENRAIL_ACP_LIVE_PROBE_OK';
-const result=await executeAcp({
- work,dir,
- prompt:'Create a new file named probe-result.txt in the current working directory. Its entire contents must be the single line '+expected+'. Actually write the file using your tools, not just describe how. Do not access files outside this work directory.',
- scoped:true,sandbox:'workspace-write',deadline:Date.now()+180000,signal:new AbortController().signal
-},config);
+const lease=await acquireLease(path.join(root,'state'),'acp-live-smoke');
+let result:any,leaseReleaseError:string|undefined;
+try{
+ result=await inProcessScope(lease.scope,()=>executeAcp({
+  work,dir,
+  prompt:'Create a new file named probe-result.txt in the current working directory. Its entire contents must be the single line '+expected+'. Actually write the file using your tools, not just describe how. Do not access files outside this work directory.',
+  scoped:true,sandbox:'workspace-write',deadline:Date.now()+180000,signal:new AbortController().signal
+ },config));
+}finally{try{await lease.release();}catch(e){leaseReleaseError=String(e);}}
 const content=await fs.readFile(path.join(work,'probe-result.txt'),'utf8').catch(()=>null);
-const verified=result.status==='GENERATED'&&result.stopConfirmed===true&&content?.trim()===expected;
+const verified=result?.status==='GENERATED'&&result.stopConfirmed===true&&content?.trim()===expected&&!leaseReleaseError;
 console.log(JSON.stringify({
  stage:'LIVE_AUTHENTICATED_MODEL_SMOKE',provider,adapterVersion:config.adapterVersion,
  roleStatus:result.status,stopConfirmed:result.stopConfirmed,authentication:result.authentication,
  approvedPermissions:result.approvedPermissions,receivedUpdates:result.eventCount,
  artifactVerified:content?.trim()===expected,modelExecutionVerified:verified,
- failureCategory:result.failure?.category??null,diagnostic:result.error??null,
+ failureCategory:result?.failure?.category??null,diagnostic:result?.error??null,leaseReleaseError,
  evidenceDirectory:root
 },null,2));
 process.exitCode=verified?0:1;
