@@ -62,6 +62,7 @@ jobs:
             --security-opt seccomp=unconfined \
             --security-opt apparmor=unconfined \
             --env HOME=/workspace --env CODEX_HOME=/workspace/codex-home --env TMPDIR=/workspace/codex-tmp \
+            --tmpfs /workspace/codex-home --tmpfs /workspace/codex-tmp \
             --workdir /workspace --entrypoint codex avenrail-acp:ci \
             sandbox -P avenrail-command \
             -c 'permissions.avenrail-command.filesystem={":minimal"="read","/usr"="read","/bin"="read","/workspace"="write","/opt/avenrail/tests/fixtures"="read"}' \
