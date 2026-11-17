@@ -51,6 +51,27 @@ jobs:
             --cd /workspace -- /usr/local/bin/node -e 'process.stdin.once("data",b=>{process.stdout.write("ACP_STDIN_ECHO:"+b.toString());process.exit(0)});setTimeout(()=>{process.stderr.write("NO_STDIN_RECEIVED\\n");process.exit(4)},8000)' \
             | tee /tmp/avenrail-stdin-result.log
           grep -Fx 'ACP_STDIN_ECHO:ACP_STDIN_PROBE' /tmp/avenrail-stdin-result.log
+      - name: Verify exact ACP fixture protocol through Codex sandbox
+        run: |
+          set +e
+          output=$((printf '%s\\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}'; sleep 7) | timeout 4s docker run --rm -i --init --network none \
+            --pids-limit 256 --memory 2g \
+            --cap-add SYS_ADMIN --cap-add SYS_CHROOT \
+            --cap-add SETUID --cap-add SETGID --cap-add SYS_PTRACE \
+            --cap-add NET_ADMIN --cap-add NET_RAW \
+            --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
+            --env HOME=/workspace --env CODEX_HOME=/workspace/codex-home --env TMPDIR=/workspace/codex-tmp \
+            --workdir /workspace --entrypoint codex avenrail-acp:ci \
+            sandbox -P avenrail-command \
+            -c 'permissions.avenrail-command.filesystem={":minimal"="read","/usr"="read","/bin"="read","/workspace"="write","/opt/avenrail/tests/fixtures"="read"}' \
+            -c permissions.avenrail-command.network.enabled=false \
+            --include-managed-config --cd /workspace -- /usr/local/bin/node /opt/avenrail/tests/fixtures/acp-agent.mjs sandbox 2>&1)
+          rc=$?
+          set -e
+          printf '%s\\n' "$output"
+          test "$rc" -eq 124
+          grep -q '"protocolVersion":1' <<<"$output"
       - name: Execute ACP protocol and filesystem isolation inside Docker
         run: |
           # Dedicated CI worker profile; NOT a general production Docker security recommendation.
