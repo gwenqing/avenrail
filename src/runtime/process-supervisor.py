@@ -235,11 +235,17 @@ def guard(file, browser=False):
         record.update(status='STOPPED', stopConfirmed=True, reason='Owner disappeared before launch')
         atomic(file, record)
         return 125
-    # Node/libuv exposes child stdin as a Unix socketpair on Linux. Codex
-    # Bubblewrap forwards a kernel pipe reliably, but does not consume that
-    # socket-backed stdin in the nested sandbox. Bridge the trusted supervisor
-    # socket to a real anonymous pipe before exec; stdout/stderr remain direct.
-    stdin_read, stdin_write = os.pipe() if not browser else (None, None)
+    # Node/libuv exposes child stdio as Unix socketpairs on Linux. Codex
+    # Bubblewrap reliably forwards ordinary kernel pipes, but the socket-backed
+    # stdin/stdout path can stall across its nested sandbox. Bridge all three
+    # streams through anonymous pipes while the trusted supervisor retains
+    # ownership, cancellation and descendant cleanup.
+    if not browser:
+        stdin_read, stdin_write = os.pipe()
+        stdout_read, stdout_write = os.pipe()
+        stderr_read, stderr_write = os.pipe()
+    else:
+        stdin_read = stdin_write = stdout_read = stdout_write = stderr_read = stderr_write = None
     child = os.fork()
     if child == 0:
         try:
@@ -247,8 +253,8 @@ def guard(file, browser=False):
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
             if not browser:
                 os.dup2(stdin_read, 0)
-                os.close(stdin_read)
-                os.close(stdin_write)
+                os.dup2(stdout_write, 1)
+                os.dup2(stderr_write, 2)
             os.kill(os.getpid(), signal.SIGSTOP)
             os.chdir(config['cwd'])
             os.closerange(5 if browser else 3, 65536)
@@ -257,6 +263,8 @@ def guard(file, browser=False):
             os._exit(127)
     if not browser:
         os.close(stdin_read)
+        os.close(stdout_write)
+        os.close(stderr_write)
     os.waitpid(child, os.WUNTRACED)
     record['members'] = [identity(child)]
     record['status'] = 'RUNNING'
@@ -280,6 +288,10 @@ def guard(file, browser=False):
                 readers = [3]
                 if stdin_write is not None:
                     readers.append(0)
+                if stdout_read is not None:
+                    readers.append(stdout_read)
+                if stderr_read is not None:
+                    readers.append(stderr_read)
                 ready, _, _ = select.select(readers, [], [], .1)
                 if 0 in ready and stdin_write is not None:
                     data = os.read(0, 65536)
@@ -294,14 +306,31 @@ def guard(file, browser=False):
                     else:
                         os.close(stdin_write)
                         stdin_write = None
+                for source, target in ((stdout_read, 1), (stderr_read, 2)):
+                    if source is None or source not in ready:
+                        continue
+                    data = os.read(source, 65536)
+                    if data:
+                        offset = 0
+                        try:
+                            while offset < len(data):
+                                offset += os.write(target, data[offset:])
+                        except BrokenPipeError:
+                            stopping[0] = True
+                    else:
+                        os.close(source)
+                        if source == stdout_read:
+                            stdout_read = None
+                        else:
+                            stderr_read = None
                 if 3 in ready and not os.read(3, 4096):
                     stopping[0] = True
             elif browser:
                 time.sleep(.1)
     finally:
-        if stdin_write is not None:
-            os.close(stdin_write)
-            stdin_write = None
+        for fd in (stdin_write, stdout_read, stderr_read):
+            if fd is not None:
+                os.close(fd)
         record['reason'] = 'owner-or-channel-lost' if not alive(record['owner']) else 'command-finished-or-stopped'
         confirmed = terminate(record, file)
         try:
