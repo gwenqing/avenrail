@@ -7,7 +7,8 @@ const needsClaudeAuth=mode==='auth-claude';
 let authenticated=false;
 let permissionPromptId;
 const send=m=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...m})+'\n');
-if(mode==='sandbox')fs.writeFileSync('fixture-protocol-received.log','STARTED pid='+process.pid+' tty='+String(process.stdin.isTTY)+' fd0='+fs.readlinkSync('/proc/self/fd/0')+'\\n');
+let stdinFd='unavailable';try{stdinFd=fs.readlinkSync('/proc/self/fd/0');}catch{}
+if(mode==='sandbox')fs.writeFileSync('fixture-protocol-received.log','STARTED pid='+process.pid+' tty='+String(process.stdin.isTTY)+' fd0='+stdinFd+'\n');
 readline.createInterface({input:process.stdin}).on('line',line=>{
  const m=JSON.parse(line);
  if(mode==='sandbox')fs.appendFileSync('fixture-protocol-received.log',String(m.method??'response')+'\n');
