@@ -32,9 +32,12 @@ async function directSpawn(detached:boolean){
  child.stderr.on('data',b=>{stderr+=b.toString();});
  child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:1}})+'\n',e=>{writeCallback=e?String(e):'OK';});
  const result=await Promise.race([response,new Promise<string>(r=>setTimeout(()=>r('TIMEOUT'),5000))]);
+ const fixtureState=await fs.readFile(path.join(work,'fixture-protocol-received.log'),'utf8').catch(()=>null);
+ const parentFd=child.stdin?await fs.readlink('/proc/self/fd/'+(child.stdin as any)._handle.fd).catch(()=>null):null;
+ const codexFd=child.pid?await fs.readlink('/proc/'+child.pid+'/fd/0').catch(()=>null):null;
  try{if(detached&&child.pid)process.kill(-child.pid,'SIGTERM');else child.kill('SIGTERM');}catch{}
  await Promise.race([new Promise<void>(r=>child.once('close',()=>r())),new Promise<void>(r=>setTimeout(r,1500))]);
- return {detached,result,got,writeCallback,stdout:output.slice(-2000),stderr:stderr.slice(-2000)};
+ return {detached,result,got,writeCallback,parentFd,codexFd,fixtureState,stdout:output.slice(-2000),stderr:stderr.slice(-2000)};
 }
 const directNonDetached=await directSpawn(false);
 console.log(JSON.stringify({directSpawn:directNonDetached},null,2));
