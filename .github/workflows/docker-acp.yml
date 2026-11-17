@@ -73,6 +73,17 @@ jobs:
           printf '%s\n' "$output"
           test "$rc" -eq 124
           grep -q '"protocolVersion":1' <<<"$output"
+      - name: Verify Avenrail startCommand stdio inside Docker
+        run: |
+          timeout 45s docker run --rm --init --network none \
+            --pids-limit 256 --memory 2g \
+            --cap-add SYS_ADMIN --cap-add SYS_CHROOT \
+            --cap-add SETUID --cap-add SETGID --cap-add SYS_PTRACE \
+            --cap-add NET_ADMIN --cap-add NET_RAW \
+            --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
+            --workdir /opt/avenrail --entrypoint node avenrail-acp:ci \
+            --import tsx tests/native/acp-start-command-smoke.ts
       - name: Execute ACP protocol and filesystem isolation inside Docker
         run: |
           # Dedicated CI worker profile; NOT a general production Docker security recommendation.
