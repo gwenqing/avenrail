@@ -54,7 +54,7 @@ jobs:
       - name: Verify exact ACP fixture protocol through Codex sandbox
         run: |
           set +e
-          output=$((printf '%s\\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}'; sleep 7) | timeout 4s docker run --rm -i --init --network none \
+          output=$( (printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}'; sleep 7) | timeout 4s docker run --rm -i --init --network none \
             --pids-limit 256 --memory 2g \
             --cap-add SYS_ADMIN --cap-add SYS_CHROOT \
             --cap-add SETUID --cap-add SETGID --cap-add SYS_PTRACE \
@@ -69,7 +69,7 @@ jobs:
             --include-managed-config --cd /workspace -- /usr/local/bin/node /opt/avenrail/tests/fixtures/acp-agent.mjs sandbox 2>&1)
           rc=$?
           set -e
-          printf '%s\\n' "$output"
+          printf '%s\n' "$output"
           test "$rc" -eq 124
           grep -q '"protocolVersion":1' <<<"$output"
       - name: Execute ACP protocol and filesystem isolation inside Docker
