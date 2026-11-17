@@ -31,6 +31,7 @@ jobs:
             --pids-limit 256 --memory 2g \
             --cap-add SYS_ADMIN --cap-add SYS_CHROOT \
             --cap-add SETUID --cap-add SETGID --cap-add SYS_PTRACE \
+            --cap-add NET_ADMIN --cap-add NET_RAW \
             --security-opt seccomp=unconfined \
             --security-opt apparmor=unconfined \
             --workdir /opt/avenrail \

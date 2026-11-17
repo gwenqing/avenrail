@@ -28,7 +28,7 @@ while the Avenrail process remains the non-root `node` user. The CI workflow
 tries a constrained nested-sandbox Docker profile, with:
 
 - `--network none` for the no-model fixture, plus process/memory limits;
-- only explicit capability additions needed to exercise Bubblewrap;
+- explicit capability additions needed to exercise Bubblewrap, including NET_ADMIN/NET_RAW to configure inner loopback;
 - `seccomp=unconfined` and `apparmor=unconfined` on the **outer** Docker
   process, allowing Bubblewrap to install its own isolation inside;
 - **no** `--privileged`, **no** bypass of Avenrail/Codex sandboxing and
@@ -52,6 +52,7 @@ docker run --rm --entrypoint node avenrail-acp:ci /opt/avenrail/lib/cli/cli.js v
 # CI-only nested sandbox validation:
 docker run --rm --init --network none --pids-limit 256 --memory 2g \
   --cap-add SYS_ADMIN --cap-add SYS_CHROOT --cap-add SETUID --cap-add SETGID --cap-add SYS_PTRACE \
+  --cap-add NET_ADMIN --cap-add NET_RAW \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   --workdir /opt/avenrail --entrypoint node avenrail-acp:ci \
   --import tsx tests/native/acp-smoke.ts
@@ -60,3 +61,12 @@ docker run --rm --init --network none --pids-limit 256 --memory 2g \
 Do **not** claim live Codex/Claude model access, API authentication,
 container recovery across restart, or end-to-end task delivery from this
 no-model smoke. Those require separate on-host, explicit tests and evidence.
+
+### CI observation after first nested-profile attempt
+
+The first nested-profile smoke advanced past user namespace creation but failed at
+`bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. This is
+permission to configure the **inner** network namespace loopback, not a model
+endpoint call. The dedicated CI profile now tests `NET_ADMIN` and
+`NET_RAW`, with the Docker outer network still disabled. These extra
+capabilities **further increase the risk** if used on multi-tenant shared hosts.
