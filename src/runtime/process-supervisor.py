@@ -235,17 +235,28 @@ def guard(file, browser=False):
         record.update(status='STOPPED', stopConfirmed=True, reason='Owner disappeared before launch')
         atomic(file, record)
         return 125
+    # Node/libuv exposes child stdin as a Unix socketpair on Linux. Codex
+    # Bubblewrap forwards a kernel pipe reliably, but does not consume that
+    # socket-backed stdin in the nested sandbox. Bridge the trusted supervisor
+    # socket to a real anonymous pipe before exec; stdout/stderr remain direct.
+    stdin_read, stdin_write = os.pipe() if not browser else (None, None)
     child = os.fork()
     if child == 0:
         try:
             signal.signal(signal.SIGINT, signal.SIG_DFL)
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            if not browser:
+                os.dup2(stdin_read, 0)
+                os.close(stdin_read)
+                os.close(stdin_write)
             os.kill(os.getpid(), signal.SIGSTOP)
             os.chdir(config['cwd'])
             os.closerange(5 if browser else 3, 65536)
             os.execvpe(config['executable'], [config['executable'], *config['argv']], config.get('env', os.environ))
         except BaseException:
             os._exit(127)
+    if not browser:
+        os.close(stdin_read)
     os.waitpid(child, os.WUNTRACED)
     record['members'] = [identity(child)]
     record['status'] = 'RUNNING'
@@ -265,12 +276,32 @@ def guard(file, browser=False):
             discover(record)
             if len(record['members']) != before:
                 atomic(file, record)
-            if not browser and select.select([3], [], [], .1)[0]:
-                if not os.read(3, 4096):
+            if not browser:
+                readers = [3]
+                if stdin_write is not None:
+                    readers.append(0)
+                ready, _, _ = select.select(readers, [], [], .1)
+                if 0 in ready and stdin_write is not None:
+                    data = os.read(0, 65536)
+                    if data:
+                        offset = 0
+                        try:
+                            while offset < len(data):
+                                offset += os.write(stdin_write, data[offset:])
+                        except BrokenPipeError:
+                            os.close(stdin_write)
+                            stdin_write = None
+                    else:
+                        os.close(stdin_write)
+                        stdin_write = None
+                if 3 in ready and not os.read(3, 4096):
                     stopping[0] = True
             elif browser:
                 time.sleep(.1)
     finally:
+        if stdin_write is not None:
+            os.close(stdin_write)
+            stdin_write = None
         record['reason'] = 'owner-or-channel-lost' if not alive(record['owner']) else 'command-finished-or-stopped'
         confirmed = terminate(record, file)
         try:
