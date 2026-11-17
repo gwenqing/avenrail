@@ -11,6 +11,16 @@ try{
  const fixture=fileURLToPath(new URL('../fixtures/acp-agent.mjs',import.meta.url));
  const r=await executeAcp({work,dir:path.join(root,'call'),prompt:outside,deadline:Date.now()+20000,signal:new AbortController().signal,scoped:true,sandbox:'workspace-write'},
  {provider:'codex',argv:[process.execPath,fixture,'sandbox'],readRoots:[path.dirname(fixture)],network:'none',adapterVersion:'fixture-1'});
+ if(r.status!=='GENERATED'||!r.stopConfirmed){
+   // Docker --rm removes the filesystem: print bounded raw failure evidence first.
+   const dir=path.join(root,'call','process');
+   for(const id of await fs.readdir(dir).catch(()=>[])){
+     const file=path.join(dir,id,'stderr.log');
+     const stderr=await fs.readFile(file,'utf8').catch(()=>null);
+     if(stderr!==null)console.error(JSON.stringify({kind:'ACP_SANDBOX_STDERR',file,stderr:stderr.slice(-12000)}));
+   }
+   console.error(JSON.stringify({kind:'ACP_RESULT',status:r.status,error:r.error,stopConfirmed:r.stopConfirmed,pid:r.pid,processEvidence:r.processEvidence??null}));
+ }
  assert.equal(r.status,'GENERATED',JSON.stringify(r));assert.equal(r.stopConfirmed,true);
  assert.equal(await fs.readFile(path.join(work,'artifact.txt'),'utf8'),'fixture artifact');
  assert.equal(await fs.stat(outside).then(()=>true,()=>false),false);
