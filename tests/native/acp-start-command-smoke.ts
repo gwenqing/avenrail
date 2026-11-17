@@ -28,9 +28,9 @@ async function directSpawn(detached:boolean){
  let output='',stderr='',got=false,writeCallback:string|undefined,resolve:(v:string)=>void=()=>{};
  const response=new Promise<string>(r=>{resolve=r;});
  const child=spawn(launch.executable,launch.argv,{cwd:work,env:directEnv,shell:false,detached,stdio:['pipe','pipe','pipe']});
- child.stdout.on('data',b=>{output+=b.toString();for(const line of output.split('\\n')){try{const m=JSON.parse(line);if(m.id===1&&m.result?.protocolVersion===1){got=true;resolve(line);}}catch{}}});
+ child.stdout.on('data',b=>{output+=b.toString();for(const line of output.split('\n')){try{const m=JSON.parse(line);if(m.id===1&&m.result?.protocolVersion===1){got=true;resolve(line);}}catch{}}});
  child.stderr.on('data',b=>{stderr+=b.toString();});
- child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:1}})+'\\n',e=>{writeCallback=e?String(e):'OK';});
+ child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:1}})+'\n',e=>{writeCallback=e?String(e):'OK';});
  const result=await Promise.race([response,new Promise<string>(r=>setTimeout(()=>r('TIMEOUT'),5000))]);
  try{if(detached&&child.pid)process.kill(-child.pid,'SIGTERM');else child.kill('SIGTERM');}catch{}
  await Promise.race([new Promise<void>(r=>child.once('close',()=>r())),new Promise<void>(r=>setTimeout(r,1500))]);
@@ -52,7 +52,7 @@ try{
   work,readRoots:[],writeRoots:[work],denyRoots:[call],adapterTempDir:temp,
   deadline:()=>Date.now()+8000,signal:signal.signal,onStop:()=>{},isolation:passthrough
  },{argv:[process.execPath,'-e',"process.stdin.once('data',b=>{process.stdout.write('GUARD_ECHO:'+b.toString());process.exit(0)})"],cwd:work,timeoutMs:5000},{
-  connect(stream){stream.write('GUARD_PING\\n');},
+  connect(stream){stream.write('GUARD_PING\n');},
   stdout(bytes){echo+=bytes.toString();if(echo.includes('GUARD_ECHO:'))resolveEcho(echo);}
  });
  const echoText=await Promise.race([echoPromise,new Promise<string>(resolve=>setTimeout(()=>resolve('TIMEOUT'),2500))]);
