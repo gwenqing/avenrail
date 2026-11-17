@@ -3,11 +3,13 @@ import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {startCommand} from '../../src/runtime/command-runner.js';
 import {inProcessScope} from '../../src/runtime/process-scope.js';
 import {acquireLease} from '../../src/workspace/workspace.js';
 import {acpIsolation} from '../../src/backends/acp.js';
+import {browserCacheRoot} from '../../src/verification/browser.js';
 
 const root=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'avenrail-acp-start-command-')));
 const work=path.join(root,'work'),call=path.join(root,'call'),runtime=path.join(work,'.acp-runtime-fixture');
@@ -20,6 +22,24 @@ let output='',stderr='',writeReturn:boolean|undefined,writeCallback:string|undef
 let resolveResponse:(value:string)=>void=()=>{};
 const response=new Promise<string>(resolve=>{resolveResponse=resolve;});
 const line=JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:1}})+'\n';
+const launch=acpIsolation(config).launch({cwd:work,work,argv:config.argv,network:'none',readRoots:config.readRoots,writeRoots:[work],denyRoots:[call]});
+const directEnv={CODEX_HOME:codexHome,CLAUDE_CONFIG_DIR:claudeHome,HOME:work,TMPDIR:temp,PATH:process.env.PATH,LANG:'en_US.UTF-8',PLAYWRIGHT_BROWSERS_PATH:browserCacheRoot()};
+async function directSpawn(detached:boolean){
+ let output='',stderr='',got=false,writeCallback:string|undefined,resolve:(v:string)=>void=()=>{};
+ const response=new Promise<string>(r=>{resolve=r;});
+ const child=spawn(launch.executable,launch.argv,{cwd:work,env:directEnv,shell:false,detached,stdio:['pipe','pipe','pipe']});
+ child.stdout.on('data',b=>{output+=b.toString();for(const line of output.split('\\n')){try{const m=JSON.parse(line);if(m.id===1&&m.result?.protocolVersion===1){got=true;resolve(line);}}catch{}}});
+ child.stderr.on('data',b=>{stderr+=b.toString();});
+ child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:1}})+'\\n',e=>{writeCallback=e?String(e):'OK';});
+ const result=await Promise.race([response,new Promise<string>(r=>setTimeout(()=>r('TIMEOUT'),5000))]);
+ try{if(detached&&child.pid)process.kill(-child.pid,'SIGTERM');else child.kill('SIGTERM');}catch{}
+ await Promise.race([new Promise<void>(r=>child.once('close',()=>r())),new Promise<void>(r=>setTimeout(r,1500))]);
+ return {detached,result,got,writeCallback,stdout:output.slice(-2000),stderr:stderr.slice(-2000)};
+}
+const directNonDetached=await directSpawn(false);
+console.log(JSON.stringify({directSpawn:directNonDetached},null,2));
+const directDetached=await directSpawn(true);
+console.log(JSON.stringify({directSpawn:directDetached},null,2));
 const lease=await acquireLease(path.join(root,'state'),'acp-start-command-smoke');
 try{
  await inProcessScope(lease.scope,async()=>{
