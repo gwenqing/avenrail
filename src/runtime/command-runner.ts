@@ -1,5 +1,5 @@
 import {browserCacheRoot} from '../verification/browser.js';
-import {createWriteStream,mkdirSync} from 'node:fs';
+import {createWriteStream,mkdirSync,realpathSync} from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {StringDecoder} from 'node:string_decoder';
@@ -8,12 +8,18 @@ import {codexIsolation,type CommandIsolation} from './isolation.js';
 import {spawnSupervised} from './process-scope.js';
 import {monitorOwned} from './process.js';
 export type CommandInput={argv:string[];cwd:string;timeoutMs:number;network?:import('./isolation.js').IsolationInput['network'];env?:Record<string,string>;maxOutputBytes?:number;artifactOutput?:boolean;maxArtifactBytes?:number};
-export type RunnerContext={taskEnvironment?:Record<string,string>;adapterEnvironment?:Record<string,string>;work:string;deadline:()=>number;signal:AbortSignal;onStop:(confirmed:boolean)=>void;readRoots?:string[];logDir?:string;writeRoots?:string[];denyRoots?:string[];isolation?:CommandIsolation};
+export type RunnerContext={taskEnvironment?:Record<string,string>;adapterEnvironment?:Record<string,string>;adapterTempDir?:string;work:string;deadline:()=>number;signal:AbortSignal;onStop:(confirmed:boolean)=>void;readRoots?:string[];logDir?:string;writeRoots?:string[];denyRoots?:string[];isolation?:CommandIsolation};
 export function startCommand(input:RunnerContext,request:CommandInput,transport?:{connect:(stream:Writable)=>void;stdout:(bytes:Buffer)=>void}){
  const {argv,cwd,timeoutMs}=request;if(!Array.isArray(argv)||!argv.length||argv.some(a=>typeof a!=='string')||!Number.isFinite(timeoutMs)||timeoutMs<=0)throw Error('Invalid command request');
  input.signal.throwIfAborted();if(Date.now()>=input.deadline())throw Error('Total deadline reached');
+ // The trusted ACP adapter needs a dedicated TMPDIR that is not an ancestor of
+ // CODEX_HOME: Codex deliberately refuses to create helper aliases below
+ // the process temporary root. Keep this directory inside the writable task.
+ const root=realpathSync(input.work),temp=input.adapterTempDir?realpathSync(input.adapterTempDir):root;
+ if(input.adapterTempDir&&!temp.startsWith(root+path.sep))
+  throw Error('ACP adapter temp directory escaped authorized work root');
  const browserCache=browserCacheRoot();
- const env:NodeJS.ProcessEnv={...input.taskEnvironment,PLAYWRIGHT_BROWSERS_PATH:browserCache,PATH:process.env.PATH,HOME:input.work,TMPDIR:input.work,LANG:'en_US.UTF-8'};
+ const env:NodeJS.ProcessEnv={...input.taskEnvironment,PLAYWRIGHT_BROWSERS_PATH:browserCache,PATH:process.env.PATH,HOME:input.work,TMPDIR:temp,LANG:'en_US.UTF-8'};
  for(const [key,value] of Object.entries(request.env??{})){if(!['PORT','HOST','DATA_DIR'].includes(key))throw Error('Unauthorized command environment name: '+key);env[key]=value;}
  // Trusted ACP adapter authentication only. Never propagate arbitrary host env.
  for(const [key,value] of Object.entries(input.adapterEnvironment??{})){

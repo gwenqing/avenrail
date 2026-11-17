@@ -44,8 +44,9 @@ export async function executeAcp(input:NativeRequest,config:AcpConfig,dependenci
   const env={...input.taskEnvironment};for(const key of ['HOME','CODEX_HOME','CLAUDE_CONFIG_DIR','NODE_OPTIONS','NODE_PATH','PYTHONPATH','PATH','TMPDIR'])delete env[key];
   env.CODEX_HOME=path.join(home,'codex');env.CLAUDE_CONFIG_DIR=path.join(home,'claude');
   await fs.mkdir(env.CODEX_HOME,{recursive:true});await fs.mkdir(env.CLAUDE_CONFIG_DIR,{recursive:true});
+  const adapterTempDir=path.join(home,'tmp');await fs.mkdir(adapterTempDir,{mode:0o700});
   const adapterEnvironment=apiKey?{[config.provider==='codex'?'CODEX_API_KEY':'ANTHROPIC_API_KEY']:apiKey,...(config.provider==='codex'?{NO_BROWSER:'1'}:{})}:undefined;
-  proc=(dependencies.start??startCommand)({work:input.work,readRoots:config.readRoots,writeRoots:[input.work],denyRoots:[input.controlRoot??input.dir],taskEnvironment:env,adapterEnvironment,
+  proc=(dependencies.start??startCommand)({work:input.work,readRoots:config.readRoots,writeRoots:[input.work],denyRoots:[input.controlRoot??input.dir],taskEnvironment:env,adapterEnvironment,adapterTempDir,
    logDir:path.join(input.dir,'process'),deadline:()=>input.deadline,signal:input.signal,isolation:dependencies.isolation??acpIsolation(config),onStop:confirmed=>{result.stopConfirmed=confirmed;}},
    {argv:config.argv,cwd:input.work,timeoutMs:Number.isFinite(input.deadline)?Math.max(1,input.deadline-Date.now()):2147483647,maxOutputBytes:16*1024*1024},
    {connect:stream=>{stream.on('error',e=>peer?.fail(e));peer=new AcpPeer(line=>{if(!stream.writable)throw Error('ACP stdin closed');stream.write(line);},16*1024*1024,onUpdate,config.permissionPolicy==='sandboxed-once');},stdout:bytes=>peer!.receive(bytes)});

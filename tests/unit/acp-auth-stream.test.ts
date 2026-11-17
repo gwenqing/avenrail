@@ -106,3 +106,32 @@ test('explicit ACP sandboxed-once policy approves only one-time tool permission;
   assert.equal(denied.approvedPermissions,0);
  }finally{await fs.rm(p.root,{recursive:true,force:true});}
 });
+
+test('ACP adapter uses dedicated work-scoped TMPDIR disjoint from CODEX_HOME for Linux helper aliases',async()=>{
+ const p=await prepare('codex','auth-codex');
+ try{
+  const {startCommand}=await import('../../src/runtime/command-runner.js');
+  let checked=false;
+  const wrapped:typeof startCommand=(context,request,transport)=>{
+   assert.ok(context.adapterTempDir);
+   const home=String(context.taskEnvironment?.CODEX_HOME);
+   assert.ok(path.relative(p.work,context.adapterTempDir).startsWith('.acp-runtime-'));
+   assert.equal(home.startsWith(context.adapterTempDir+path.sep),false);
+   assert.ok(path.relative(p.work,home).startsWith('.acp-runtime-'));
+   checked=true;
+   return startCommand(context,request,transport);
+  };
+  const result=await executeAcp(p.options,p.config,{start:wrapped,isolation:passthrough});
+  assert.equal(result.status,'GENERATED',result.error);
+  assert.equal(checked,true);
+  const temp=path.join(p.work,'actual-tmp');await fs.mkdir(temp);
+  const proc=startCommand({work:p.work,adapterTempDir:temp,signal:new AbortController().signal,
+    deadline:()=>Date.now()+10000,onStop:()=>{},isolation:passthrough},
+    {argv:[process.execPath,'-p','process.env.TMPDIR'],cwd:p.work,timeoutMs:5000});
+  await proc.owned.close;const evidence=await proc.finish();
+  assert.equal(evidence.stdout.trim(),await fs.realpath(temp));
+  await assert.rejects(async()=>startCommand({work:p.work,adapterTempDir:p.root,signal:new AbortController().signal,
+    deadline:()=>Date.now()+10000,onStop:()=>{},isolation:passthrough},
+    {argv:[process.execPath,'--version'],cwd:p.work,timeoutMs:5000}),/escaped authorized work root/);
+ }finally{await fs.rm(p.root,{recursive:true,force:true});}
+});

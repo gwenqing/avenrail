@@ -70,3 +70,16 @@ permission to configure the **inner** network namespace loopback, not a model
 endpoint call. The dedicated CI profile now tests `NET_ADMIN` and
 `NET_RAW`, with the Docker outer network still disabled. These extra
 capabilities **further increase the risk** if used on multi-tenant shared hosts.
+
+### Native helper alias fix
+
+Codex uses `CODEX_HOME/tmp/arg0-*/...` launcher aliases for its nested
+`codex-linux-sandbox` helper. The task runner previously forced
+`TMPDIR=<work>` while putting `CODEX_HOME` below the same directory.
+Codex intentionally rejected this directory layout with
+`Refusing to create helper binaries under temporary dir`; the next Bubblewrap
+step failed with `execvp codex-linux-sandbox: No such file or directory`.
+ACP now uses a fresh, private `<work>/.acp-runtime-*/tmp` directory as
+`TMPDIR`, disjoint from its sibling `CODEX_HOME`. The runner verifies this
+path remains inside the authorized task work root, without inheriting the
+host's environment or widening the sandbox write roots.
