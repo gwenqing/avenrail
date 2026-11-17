@@ -34,10 +34,10 @@ jobs:
             --security-opt apparmor=unconfined \
             --entrypoint sh avenrail-acp:ci \
             -c 'mkdir -p /workspace/codex-tmp /workspace/codex-home && TMPDIR=/workspace/codex-tmp CODEX_HOME=/workspace/codex-home codex sandbox -P avenrail-command -c '\''permissions.avenrail-command.filesystem={":minimal"="read","/usr"="read","/bin"="read","/workspace"="write"}'\'' -c permissions.avenrail-command.network.enabled=false --cd /workspace -- /bin/echo DIRECT_CODEX_SANDBOX_OK'
-      - name: Verify bidirectional stdin path through Codex sandbox
+      - name: Verify streaming stdin before EOF through Codex sandbox
         run: |
           set -o pipefail
-          printf 'ACP_STDIN_PROBE\\n' | timeout 30s docker run --rm -i --init --network none \
+          (printf '%s\n' ACP_STDIN_PROBE; sleep 7) | timeout 4s docker run --rm -i --init --network none \
             --pids-limit 256 --memory 2g \
             --cap-add SYS_ADMIN --cap-add SYS_CHROOT \
             --cap-add SETUID --cap-add SETGID --cap-add SYS_PTRACE \
