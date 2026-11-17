@@ -23,8 +23,7 @@ jobs:
         run: docker build --pull --file runtime/Dockerfile --tag avenrail-acp:ci .
       - name: Run compiled CLI in a container
         run: docker run --rm --entrypoint node avenrail-acp:ci /opt/avenrail/lib/cli/cli.js version
-      - name: Diagnose direct Codex sandbox without ACP (same CI-only permissions)
-        continue-on-error: true
+      - name: Verify direct Codex sandbox without ACP (same CI-only permissions)
         run: |
           timeout 35s docker run --rm --init --network none \
             --pids-limit 256 --memory 2g \
@@ -34,7 +33,7 @@ jobs:
             --security-opt seccomp=unconfined \
             --security-opt apparmor=unconfined \
             --entrypoint sh avenrail-acp:ci \
-            -c 'mkdir -p /workspace/codex-tmp /workspace/codex-home && TMPDIR=/workspace/codex-tmp CODEX_HOME=/workspace/codex-home codex sandbox linux --full-auto -- /bin/echo DIRECT_CODEX_SANDBOX_OK'
+            -c 'mkdir -p /workspace/codex-tmp /workspace/codex-home && TMPDIR=/workspace/codex-tmp CODEX_HOME=/workspace/codex-home codex sandbox -P avenrail-command -c '\''permissions.avenrail-command.filesystem={":minimal"="read","/usr"="read","/bin"="read","/workspace"="write"}'\'' -c permissions.avenrail-command.network.enabled=false --cd /workspace -- /bin/echo DIRECT_CODEX_SANDBOX_OK'
       - name: Execute ACP protocol and filesystem isolation inside Docker
         run: |
           # Dedicated CI worker profile; NOT a general production Docker security recommendation.
@@ -55,7 +54,7 @@ jobs:
           echo "=== Container process snapshot ==="
           docker exec "$cid" ps -eo pid,ppid,pgid,stat,wchan:20,args || true
           echo "=== ACP process stderr snapshot ==="
-          docker exec "$cid" sh -c 'find /tmp -name stderr.log -type f -exec sh -c "for f do echo ====\$f; tail -c 5000 \"\$f\"; done" sh {} +' || true
+          docker exec "$cid" sh -c 'find /tmp -name stderr.log -type f -exec sh -c "for f; do echo ====\$f; tail -c 5000 \"\$f\"; done" sh {} +' || true
           rc=$(timeout 180s docker wait "$cid")
           docker logs "$cid"
           test "$rc" = 0
