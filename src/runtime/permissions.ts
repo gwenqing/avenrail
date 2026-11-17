@@ -1,5 +1,5 @@
 import path from 'node:path';
-import {homedir} from 'node:os';
+import {homedir,tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {realpathSync,mkdirSync,statSync,lstatSync} from 'node:fs';
 const product=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
@@ -15,6 +15,15 @@ export function prepareIsolationRoots(writeRoots:string[]){
 }
 export function scopedFilesystem(input:{readRoots:string[];writeRoots:string[];executables?:string[];denyRoots?:string[];credentialRoots?:string[]}){
  const entries=new Map<string,string>([[':minimal','read']]);
+ // Temporary roots are not implicit task workspaces. Explicitly deny them;
+ // later, narrower readRoots/writeRoots can opt in only the required subtree.
+ if(process.platform==='linux'){
+  entries.set('/tmp','none');
+  entries.set('/var/tmp','none');
+ }else{
+  entries.set('/private/tmp','none');
+  entries.set(tmpdir(),'none');
+ }
  for(const root of [...(process.platform==='linux'?['/usr','/bin','/sbin','/lib','/lib64','/etc/ssl','/etc/ld.so.cache','/etc/resolv.conf','/etc/nsswitch.conf','/etc/hosts','/etc/passwd','/etc/group']:['/System','/usr','/bin','/sbin','/Library','/private/etc','/dev','/opt/homebrew']),path.join(homedir(),'.pyenv'),path.join(homedir(),'.codex','tmp'),path.join(product,'lib'),path.join(product,'node_modules'),path.join(product,'package.json')])entries.set(root,'read');
  for(const executable of input.executables??[])entries.set(path.dirname(path.dirname(executable)),'read');
  for(const dir of (process.env.PATH??'').split(path.delimiter))if(path.isAbsolute(dir)&&dir!==homedir()&&dir!=='/'&&!homedir().startsWith(dir+path.sep)){
