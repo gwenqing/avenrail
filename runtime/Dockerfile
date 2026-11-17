@@ -1,6 +1,7 @@
 FROM node:22-bookworm-slim
 ARG CODEX_VERSION=0.163.0
-RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv git lsof procps tini ca-certificates curl \
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv git lsof procps tini ca-certificates curl bubblewrap \
+    && chmod 4755 /usr/bin/bwrap \
     && npm install --global @openai/codex@${CODEX_VERSION} \
     && curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR=/usr/local/bin sh \
     && apt-get clean && rm -r /var/lib/apt/lists/*

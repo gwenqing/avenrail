@@ -25,7 +25,14 @@ jobs:
         run: docker run --rm --entrypoint node avenrail-acp:ci /opt/avenrail/lib/cli/cli.js version
       - name: Execute ACP protocol and filesystem isolation inside Docker
         run: |
-          timeout 180s docker run --rm \
+          # Dedicated CI worker profile; NOT a general production Docker security recommendation.
+          # Bubblewrap creates the inner namespace + seccomp boundary. Do not bypass that inner sandbox.
+          timeout 180s docker run --rm --init --network none \
+            --pids-limit 256 --memory 2g \
+            --cap-add SYS_ADMIN --cap-add SYS_CHROOT \
+            --cap-add SETUID --cap-add SETGID --cap-add SYS_PTRACE \
+            --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
             --workdir /opt/avenrail \
             --entrypoint node \
             avenrail-acp:ci \
