@@ -23,11 +23,23 @@ jobs:
         run: docker build --pull --file runtime/Dockerfile --tag avenrail-acp:ci .
       - name: Run compiled CLI in a container
         run: docker run --rm --entrypoint node avenrail-acp:ci /opt/avenrail/lib/cli/cli.js version
+      - name: Diagnose direct Codex sandbox without ACP (same CI-only permissions)
+        continue-on-error: true
+        run: |
+          timeout 35s docker run --rm --init --network none \
+            --pids-limit 256 --memory 2g \
+            --cap-add SYS_ADMIN --cap-add SYS_CHROOT \
+            --cap-add SETUID --cap-add SETGID --cap-add SYS_PTRACE \
+            --cap-add NET_ADMIN --cap-add NET_RAW \
+            --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
+            --entrypoint sh avenrail-acp:ci \
+            -c 'mkdir -p /workspace/codex-tmp /workspace/codex-home && TMPDIR=/workspace/codex-tmp CODEX_HOME=/workspace/codex-home codex sandbox linux --full-auto -- /bin/echo DIRECT_CODEX_SANDBOX_OK'
       - name: Execute ACP protocol and filesystem isolation inside Docker
         run: |
           # Dedicated CI worker profile; NOT a general production Docker security recommendation.
           # Bubblewrap creates the inner namespace + seccomp boundary. Do not bypass that inner sandbox.
-          timeout 180s docker run --rm --init --network none \
+          cid=$(docker run -d --init --network none \
             --pids-limit 256 --memory 2g \
             --cap-add SYS_ADMIN --cap-add SYS_CHROOT \
             --cap-add SETUID --cap-add SETGID --cap-add SYS_PTRACE \
@@ -37,4 +49,13 @@ jobs:
             --workdir /opt/avenrail \
             --entrypoint node \
             avenrail-acp:ci \
-            --import tsx tests/native/acp-smoke.ts
+            --import tsx tests/native/acp-smoke.ts)
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          sleep 4
+          echo "=== Container process snapshot ==="
+          docker exec "$cid" ps -eo pid,ppid,pgid,stat,wchan:20,args || true
+          echo "=== ACP process stderr snapshot ==="
+          docker exec "$cid" sh -c 'find /tmp -name stderr.log -type f -exec sh -c "for f do echo ====\$f; tail -c 5000 \"\$f\"; done" sh {} +' || true
+          rc=$(timeout 180s docker wait "$cid")
+          docker logs "$cid"
+          test "$rc" = 0
