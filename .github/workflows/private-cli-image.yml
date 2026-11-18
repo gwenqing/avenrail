@@ -16,7 +16,7 @@ jobs:
     env:
       PACKAGE: avenrail-cli-probe-20261118
       REPOSITORY: ghcr.io/gwenqing/avenrail-cli-probe-20261118
-      DOCKER_CONFIG: ${{ runner.temp }}/cli-docker-auth
+      DOCKER_CONFIG: ${{ github.workspace }}/cli-docker-auth
     steps:
       - name: Verify actual runner
         run: |
