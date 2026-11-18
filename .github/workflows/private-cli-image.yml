@@ -1,0 +1,78 @@
+name: Private CLI diagnostic image
+on:
+  push:
+    branches: [diagnostic/private-cli-image-20261118]
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: private-cli-diagnostic-image
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'gwenqing/avenrail' && github.event.repository.private == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PACKAGE: avenrail-cli-probe-20261118
+      REPOSITORY: ghcr.io/gwenqing/avenrail-cli-probe-20261118
+      DOCKER_CONFIG: ${{ runner.temp }}/cli-docker-auth
+    steps:
+      - name: Verify actual runner
+        run: |
+          set -eu
+          test "$(uname -m)" = x86_64
+          python3 --version
+          docker version
+          docker buildx version
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          path: recipe
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dcc0f1fa0b7d0f90545f76649fdfc1a1b2e32009
+          persist-credentials: false
+          path: cli
+      - name: Verify private destination before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 recipe/scripts/check_private_package.py before "$PACKAGE"
+      - name: Authenticate temporary publisher
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -m 700 "$DOCKER_CONFIG"
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u gwenqing --password-stdin
+      - name: Build verify publish and re-pull immutable image
+        run: |
+          python3 recipe/scripts/w04_cli_image.py \
+            --cli-checkout "$GITHUB_WORKSPACE/cli" \
+            --cli-commit dcc0f1fa0b7d0f90545f76649fdfc1a1b2e32009 \
+            --node-image docker.io/library/node@sha256:47725aca53d3295ec2d3be8f62726599b3033cc262edc2c7e429909b3ac599fc \
+            --uv-image ghcr.io/astral-sh/uv@sha256:49fe3c925d4b7a84ba2ef19883307bba2bbcf929a22040afb46f2dd092d13aeb \
+            --platform linux/amd64 --repository "$REPOSITORY" --push \
+            --report "$RUNNER_TEMP/cli-image-evidence.json"
+      - name: Verify published package remains private
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 recipe/scripts/check_private_package.py after "$PACKAGE"
+      - name: Retain non-secret evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cli-image-evidence
+          path: ${{ runner.temp }}/cli-image-evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Remove temporary registry login
+        if: always()
+        run: |
+          if test -d "$DOCKER_CONFIG"; then
+            docker logout ghcr.io >/dev/null 2>&1 || true
+            rm -f "$DOCKER_CONFIG/config.json"
+            rmdir "$DOCKER_CONFIG" 2>/dev/null || true
+          fi
