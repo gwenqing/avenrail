@@ -13,6 +13,7 @@ export function supervisorModelSelection(requested:string|null|undefined,previou
 }
 
 export type SupervisorDecision={
+    switchController?:boolean;
     action:'resume'|'repair-runtime'|'needs-input';
     diagnosis:string;
     evidenceRefs:string[];
@@ -64,8 +65,8 @@ export async function supervisorDiagnosticRoots(runtime:string,attempt:string,da
     return roots;
 }
 
-const protectedFiles=new Set(['src/runtime/service-tunnel.ts','src/runtime/service-runner.ts','src/runtime/executables.ts','src/acceptance/acceptance.ts','src/acceptance/coverage.ts','src/state/run-store.ts','src/workspace/project.ts',
-    'src/acceptance/scope-audit.ts','src/delivery/delivery.ts','src/agents/implementation-handoff.ts','src/acceptance/plan-preflight.ts',
+const protectedFiles=new Set(['src/agents/role-router.ts','src/agents/role-runner.ts','src/runtime/service-tunnel.ts','src/runtime/service-runner.ts','src/runtime/executables.ts','src/acceptance/acceptance.ts','src/acceptance/coverage.ts','src/state/run-store.ts','src/workspace/project.ts',
+    'src/acceptance/scope-audit.ts','src/delivery/delivery.ts','src/delivery/review-bundle.ts','src/verification/check-command.ts','src/cli/replay.ts','src/agents/implementation-handoff.ts','src/acceptance/plan-preflight.ts',
     'src/runtime/permissions.ts','src/runtime/isolation.ts','src/runtime/command-runner.ts','src/verification/verification-tools.ts',
     'src/verification/offline-browser.ts','src/verification/pixel-assertions.ts','src/runtime/offline-browser-launch.sh','src/runtime/playwright-seccomp.json','runtime/offline-browser.Dockerfile',
     'src/runtime/process.ts','src/runtime/process-scope.ts','src/runtime/process-supervisor.py','src/workspace/workspace.ts',

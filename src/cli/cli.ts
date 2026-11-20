@@ -13,12 +13,13 @@ import {codexPath} from '../backends/codex.js';
 import {verify,serve,validateDelivery} from '../verification/web.js';
 const args=process.argv.slice(2),command=args.shift();const data=path.resolve(option('data-dir',path.join(productRoot,'runtime-data')));
 function option(name:string,fallback:string){const i=args.indexOf('--'+name);return i<0?fallback:args[i+1]??fallback;}
-function runPreferences() {
+async function runPreferences() {
   const unlimited = args.includes('--unlimited');
   const models = args.flatMap((arg, i) => arg === '--model' ? [args[i + 1]] : []);
   if (models.length > 1) throw Error('Duplicate --model');
   if (unlimited && args.includes('--max-seconds')) throw Error('Choose --unlimited or --max-seconds');
   return {
+    rolePolicy:args.includes('--role-policy')?JSON.parse(await fs.readFile(option('role-policy',''),'utf8')):undefined,
     unlimited,
     model: models.length ? (models[0] === 'default' ? null : modelId(models[0])) : undefined,
     executor: args.includes('--executor') ? backendId(option('executor','')) : undefined,
@@ -38,7 +39,13 @@ function runRoot(id:string){if(!id||path.basename(id)!==id)throw Error('Invalid 
 async function candidateDir(id:string,candidateId:string){if(!candidateId)throw Error('Candidate ID required');const base=path.join(runRoot(id),'candidates');for(const name of await fs.readdir(base)){const dir=path.join(base,name);try{const m=JSON.parse(await fs.readFile(path.join(dir,'manifest.json'),'utf8'));if(m.candidateId===candidateId)return dir;}catch{}}throw Error('Candidate not found');}
 try {
 if(process.platform==='win32'&&['run','resume','doctor','verify','preview'].includes(command??''))throw Error('Native Windows execution is not supported by the POSIX process supervisor. Use WSL2 or the Linux container via scripts/avenrail-container.ps1.');
-if(command==='help'||command==='--help'||command==='-h'){console.log(JSON.stringify({commands:['version','doctor','run','resume','inspect','verify','preview'],execution:'CLI worker; no embedded management HTTP server',usage:'run --task FILE --data-dir DIR; resume RUN_ID --data-dir DIR; inspect RUN_ID [--summary | --report FILE.html] --data-dir DIR; doctor --check-only [--executor codex|claude] [--data-dir DIR]'},null,2));}
+if(command==='help'||command==='--help'||command==='-h'){console.log(JSON.stringify({commands:['version','doctor','run','resume','inspect','verify','preview'],execution:'CLI worker; no embedded management HTTP server',deliveryCommands:['replay'],replayUsage:'replay DELIVERY --list | --check ID --out DIR | --all --out DIR',usage:'run --task FILE --data-dir DIR [--role-policy FILE]; resume RUN_ID --data-dir DIR; inspect RUN_ID [--summary | --report FILE.html] --data-dir DIR; doctor --check-only [--executor codex|claude] [--data-dir DIR]'},null,2));}
+else if(command==='replay'){
+  const {replay}=await import('./replay.js');
+  const result=await replay(args);
+  console.log(JSON.stringify(result));
+  process.exitCode=['PASS','LISTED'].includes(result.status)?0:result.status==='FAIL'?2:3;
+}
 else if(command==='version'){console.log(JSON.stringify({productRoot,dataDir:data,source:'canonical',version:JSON.parse(await fs.readFile(path.join(productRoot,'package.json'),'utf8')).version}));}
 else if(command==='doctor' && args.includes('--check-only')){
   const {checkEnvironment} = await import('./check-environment.js');
@@ -49,7 +56,7 @@ else if(command==='doctor' && args.includes('--check-only')){
 else if(command==='doctor'){if(args.includes('--executor')&&option('executor','codex')!=='codex')throw Error('doctor currently probes Codex isolation only; use tests/native/p1-native-smoke.ts for both backends');const r=await doctor(Number(option('max-seconds','300')));console.log(JSON.stringify(r,null,2));process.exitCode=r.status==='PASS'?0:r.status==='CANCELLED'?130:3;}
 else if(command==='run'&&!args.includes('--legacy-profile')){
   if(args.includes('--profile'))throw Error('Use --legacy-profile explicitly for old examples');
-  const preferences=runPreferences(),task=option('task','');
+  const preferences=await runPreferences(),task=option('task','');
   const prompt=option('prompt','')||(task?await fs.readFile(task,'utf8'):'');
   const start=args.includes('--no-supervisor')?runNext:runSupervised;
   const result=await start({prompt,dataDir:data,...preferences,...supervisorPreferences(),
@@ -59,7 +66,12 @@ else if(command==='run'&&!args.includes('--legacy-profile')){
     followUps:!args.includes('--no-follow-ups'),repo:option('repo','')||undefined,
     maxSeconds:Number(option('max-seconds','1200')),maxDecisions:Number(option('max-decisions','24')),
     maxWork:Number(option('max-work-segments','12'))});
-  console.log(JSON.stringify(result,null,2));
+  if(result.status==='SUCCESS' && result.delivery && !args.includes('--full-result')){
+    console.log(JSON.stringify({id:result.id,status:result.status,candidateId:result.candidateId,verificationId:result.verificationId,
+      delivery:result.delivery,review:path.join(result.delivery,'review.html'),report:path.join(result.delivery,'report.json')}));
+  } else if(!args.includes('--full-result')&&(preferences.rolePolicy||result.routing)){
+    console.log(JSON.stringify({id:result.id,status:result.status,error:result.supervision?.error??result.error,runRoot:result.root,stopConfirmed:result.stopConfirmed}));
+  } else console.log(JSON.stringify(result,null,2));
   process.exitCode=result.status==='SUCCESS'?0:result.status==='VERIFIED_CANDIDATE'?2:3;
 }
 else if(command==='run'){
@@ -77,7 +89,7 @@ else if(command==='run'){
 else if(command==='resume'){
   if(args.includes('--use-installed-runtime')&&args.includes('--no-supervisor'))throw Error('--use-installed-runtime requires supervision');
   const start=args.includes('--no-supervisor')?runNext:runSupervised;
-  const result=await start({prompt:'',resumeId:args[0],dataDir:data,useInstalledRuntime:args.includes('--use-installed-runtime'),...runPreferences(),...supervisorPreferences(),
+  const result=await start({prompt:'',resumeId:args[0],dataDir:data,useInstalledRuntime:args.includes('--use-installed-runtime'),...await runPreferences(),...supervisorPreferences(),
     envFile:option('env-file','')||undefined,observationFile:option('observation-file','')||undefined,
     planGroupSize:args.includes('--plan-group-size')?Number(option('plan-group-size','')):undefined,
     installDependencies:args.includes('--install-dependencies')?true:undefined,
@@ -87,7 +99,12 @@ else if(command==='resume'){
     maxDecisions:args.includes('--max-decisions')?Number(option('max-decisions','')):undefined,
     maxWork:args.includes('--max-work-segments')?Number(option('max-work-segments','')):undefined,
     followUps:!args.includes('--no-follow-ups')});
-  console.log(JSON.stringify(result,null,2));
+  if(result.status==='SUCCESS' && result.delivery && !args.includes('--full-result')){
+    console.log(JSON.stringify({id:result.id,status:result.status,candidateId:result.candidateId,verificationId:result.verificationId,
+      delivery:result.delivery,review:path.join(result.delivery,'review.html'),report:path.join(result.delivery,'report.json')}));
+  } else if(result.routing&&!args.includes('--full-result')){
+    console.log(JSON.stringify({id:result.id,status:result.status,error:result.supervision?.error??result.error,runRoot:result.root,stopConfirmed:result.stopConfirmed}));
+  } else console.log(JSON.stringify(result,null,2));
   process.exitCode=result.status==='SUCCESS'?0:3;
 }
 else if(command==='inspect'){

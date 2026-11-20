@@ -31,6 +31,18 @@ npm start -- resume <运行编号> --data-dir runtime-data/example
 
 开发入口：`npm run dev -- version`。运行记录、日志和交付物写入 `runtime-data/`，不属于源码。不要让两个运行器同时接管同一任务，也不要将旧运行记录直接切换到新目录。
 
+## 角色路由与复核
+
+`npm start -- run --task examples/sum.md --role-policy examples/role-policy.json` 按任务固定五个角色的后端、模型和权限。恢复时沿用原策略。旧任务继续使用原有的 `--executor` 和 `--model`。
+
+示例由 Codex 实施、Claude 生成验收计划并复核候选。后端数组按优先顺序排列，绑定允许指定 `model`。开启 `independentReview` 后，参与改动源码的后端不能复核该候选。当前支持两个提供方，如果两者都参与了实施，严格复核会阻塞。`supervisor-diagnosis`、`supervisor-repair` 和 `supervisor-review` 可单独配置。监督器修复复核由 `independentRepairReview` 控制。
+
+`allow` 按提供方授权数据类别。任务调用需要 `source` 和 `task-evidence`，含环境变量的任务还需显式授权 `task-environment`。Supervisor 另需 `runtime-diagnostics`。CLI 按角色限制可写目录。策略中的 `maxCalls` 和 `maxSwitches` 是 Worker 与 Supervisor 共用的整次任务限额。可选 `maxCostUsd` 均分到最大调用次数，由支持原生美元上限的 Claude CLI 执行；指定美元上限的策略只选择具备此能力的绑定。
+
+网络与额度故障在确认停止后按顺序尝试备用。写入已改变候选时先保留现场，交还 Controller。质量切换使用 delegate 的 `nextExecutor`、当前失败引用、理由和预期改善。故障和质量切换都保留独立会话、工作区检查点和旧证据。候选被结构复核或有证据的语义复核拒绝后，交付需要修正候选；缺少验收覆盖可补做检查。
+
+交付目录的 `review.html` 提供按需求、检查和角色调用浏览的入口。运行期间的路由预算回执位于任务目录的 `role-routing/`，每个原生调用的身份保存在对应调用目录。回执中的模型配置与后端用量分别记录。
+
 ## 目录
 
 - `src/`：cli、orchestration、agents、backends、acceptance、verification、runtime、workspace、delivery、state。
@@ -68,3 +80,17 @@ docker build -t avenrail-offline-browser:1 -f runtime/offline-browser.Dockerfile
 `capturePixels` 保存元素截图，用 `value` 命名基准。其 `expected` 可留空以保存整张元素截图，也可填 JSON 字符串，包含 `color` 和可选的 RGB 通道容差 `tolerance`、归一化区域 `region: [left, top, width, height]`。`assertPixels` 按断言指定的颜色和区域，对同一元素的基准图和当前图比较像素数或质心位置，使用 `minCount`、`maxCount` 或相对于基准的 `minDeltaX`、`maxDeltaY` 等界限。像素质心按 CSS 像素计。独立的原生回归可通过 `node --import tsx tests/native/offline-browser.ts` 运行。
 
 容器 seccomp 配置来自 [Playwright 的 Chromium 用户命名空间配置](https://github.com/microsoft/playwright/blob/v1.64.1/utils/docker/seccomp_profile.json)。
+
+### 交付后的复核
+
+新生成的 Next 成功交付可整体移动。打开交付根目录的 `review.html`，选择需求、检查和操作，查看当次断言、观测以及已收录的截图与日志。当前检查和历史失败分别标注候选及验收编号。首页只载入需求索引，操作记录按需打开。根目录 `report.json` 是机器入口，详细记录位于 `review/`。运行目录仍保留原始审计材料。旧交付继续支持原有 inspect 报告。
+
+```sh
+avenrail replay ./delivery --list
+avenrail replay ./delivery --check check-id --out ./recheck-01
+avenrail replay ./delivery --all --out ./recheck-02
+```
+
+源码环境使用 `node lib/cli/cli.js` 调用同一命令。接收方需要兼容的 Avenrail、命令隔离环境、相应浏览器或离线镜像。先核对包内的 `review/plan.json`、依赖锁文件和环境要求。复跑会校验候选、契约、计划和附件的摘要，在新目录执行原检查及已登记的前置项，保留各项新证据。摘要用于核对内容一致性。对新交付执行 inspect --report 时，HTML 和同名 .assets 目录一起导出，移动查看时请保留两者。外部服务和数据由接收方按原条件准备，凭据通过 `--env-file` 提供；依赖下载需要显式传入 `--install-dependencies`。终端只返回复跑结果和报告位置。退出码 0 表示所选机器检查通过或列举成功，2 表示有断言失败，3 表示阻塞或需要人工复核，4 表示调用或包校验错误。语义评审可按证据人工复核。
+
+Next 成功交付在 stdout 返回简短索引，其中 `review` 指向阅读入口。需要完整运行状态的已有调用方可传 `--full-result`。

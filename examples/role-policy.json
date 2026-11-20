@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "independentReview": true,
+  "independentRepairReview": true,
+  "maxCalls": 32,
+  "maxSwitches": 3,
+  "allow": {
+    "codex": ["source", "task-evidence", "runtime-diagnostics"],
+    "claude": ["source", "task-evidence", "runtime-diagnostics"]
+  },
+  "roles": {
+    "controller": [{"backend":"codex"},{"backend":"claude"}],
+    "executor": [{"backend":"codex"},{"backend":"claude"}],
+    "verifier": [{"backend":"claude"}],
+    "reviewer": [{"backend":"claude"}],
+    "supervisor": [{"backend":"codex"},{"backend":"claude"}],
+    "supervisor-review": [{"backend":"claude"},{"backend":"codex"}]
+  }
+}

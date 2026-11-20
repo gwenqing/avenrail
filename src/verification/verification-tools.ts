@@ -36,6 +36,7 @@ export async function webCheck(context:RunnerContext,project:string,check:any,ev
   const offline=check.method==='browser' && Object.hasOwn(check.service,'file')
    ? await offlineBrowser(context,project,check.service.file,check.timeoutMs) : null;
   const resolve=offline?offlineURL:localURL;
+  let browserReady=false;
   const runPhase=async(base:string)=>{
    if(check.method==='http'){for(const step of steps){
     if(step.action==='session'){httpSession=step.value||'default';continue;}
@@ -57,6 +58,7 @@ export async function webCheck(context:RunnerContext,project:string,check:any,ev
      });contexts.set(sessionName,ctx);}const key=sessionName+'/'+name;if(!pages.has(key)){const p=await contexts.get(sessionName)!.newPage();p.setDefaultTimeout(Math.max(1,Math.min(10000,check.timeoutMs)));p.on('pageerror',e=>{if(errors.length<20)errors.push(String(e).slice(0,2000));});p.on('console',m=>{if(observations.length<1000)observations.push({session:sessionName,console:{type:m.type(),text:m.text()}});});p.on('response',r=>{if(observations.length<1000)observations.push({network:{url:r.url(),status:r.status()}});});pages.set(key,p);}return pages.get(key)!;};
      let page=await selectPage('default');
      if(offline){await page.goto(offline.entry);observations.push({action:'openFile',url:page.url(),offline:true,image:offline.image});}
+     browserReady=true;
      for(const step of steps){const locator=page.locator(step.selector||'html');let actual:any;const assertionDeadline=Math.min(context.deadline(),Date.now()+(Number.isSafeInteger(step.timeoutMs)&&step.timeoutMs>0?Math.min(step.timeoutMs,check.timeoutMs):10000));try{switch(step.action){
       case 'session':sessionName=step.value||'default';page=await selectPage('default');break;case 'page':page=await selectPage(step.value||'default');break;
       case 'capturePixels':case 'assertPixels':actual=await pixels.run(page,step,assertionDeadline);break;
@@ -72,7 +74,7 @@ export async function webCheck(context:RunnerContext,project:string,check:any,ev
   const session=offline?await (async()=>{
    let error:string|undefined;
    try{await runPhase(offline.entry);}catch(e){error=String(e);}finally{await offline.cleanup();}
-   return {service:{base:offline.entry,transport:'offline-container',ready:true,closed:true,image:offline.image},error};
+   return {service:{base:offline.entry,transport:'offline-container',ready:browserReady,closed:true,image:offline.image},error};
   })():await withService(context,project,serviceSpec,runPhase);
   services.push(session.service);
   if(!session.service.closed || session.error?.includes('STOP_UNCONFIRMED')){
@@ -82,7 +84,7 @@ export async function webCheck(context:RunnerContext,project:string,check:any,ev
   if(session.error){
    if(observations.some(o=>o.phase==='plan' && o.status==='ERROR'))
     return {status:'ERROR',failureKind:'CHECKER_PLAN_INVALID',error:session.error,services,observations};
-   const executionError=!session.service.ready || /Unknown capture|Invalid HTTP action|Invalid browser action|strict mode violation|Unknown engine/i.test(session.error);
+   const executionError=(check.method==='browser' && !browserReady) || !session.service.ready || /Unknown capture|Invalid HTTP action|Invalid browser action|strict mode violation|Unknown engine/i.test(session.error);
    return {status:executionError?'ERROR':'FAIL',error:session.error,services,observations};
   }
  }

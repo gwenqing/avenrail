@@ -36,7 +36,10 @@ export class VerificationRetryProgress {
   const outcomes:string[]=[];
   for(const o of result.observations??[]){
    if(o.candidateId!==candidateId || o.contractDigest!==contractDigest || !o.required)continue;
-   for(const id of o.requirementIds??[])outcomes.push(JSON.stringify([id,o.evidenceKind,o.method,o.status,o.failureKind]));
+   const failedStep=o.observations?.find((step:any)=>step.status==='FAIL'||step.status==='ERROR');
+   for(const id of o.requirementIds??[])outcomes.push(JSON.stringify([
+     id,o.evidenceKind,o.method,o.status,o.failureKind,failedStep?.action,failedStep?.selector,failedStep?.expected
+   ]));
   }
   // An attempt that produced no requirement evidence is one outcome, regardless of error wording.
   if(!outcomes.length)outcomes.push('no requirement evidence');

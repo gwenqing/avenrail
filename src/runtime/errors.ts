@@ -1,4 +1,5 @@
 export function classifyFailure(text:string):{category:string;necessaryCondition:string}{
+ if(/model_not_found|model is not supported|invalid_json_schema/i.test(text))return {category:'CONFIGURATION',necessaryCondition:'Use an available model and supported request schema.'};
  if(/input_too_large|input exceeds the maximum length/i.test(text))return {category:'INPUT_TOO_LARGE',necessaryCondition:'Use a bounded evidence index and read the full records by reference before retrying.'};
  if(/not logged in|missing.*(api.key|authentication)|unauthorized|\b401\b|authentication|token.*expired|refresh.token/i.test(text))return {category:'AUTH',necessaryCondition:'Restore a valid native Codex login; existing credentials are not modified automatically.'};
  if(/quota|usage limit|rate.limit|\b429\b|credits.*exhaust|insufficient_quota/i.test(text))return {category:'QUOTA',necessaryCondition:'Available model quota or rate limit reset.'};

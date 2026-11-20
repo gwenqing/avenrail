@@ -1,3 +1,4 @@
+import {commandObservation} from './check-command.js';
 import {reviewPlanWarnings} from '../acceptance/plan-preflight.js';
 import {requirementProgress} from '../acceptance/scope-audit.js';
 import {prepareDependencies} from '../runtime/dependencies.js';
@@ -48,6 +49,8 @@ export async function executeVerification(input: {
     command: (argv: string[], cwd: string, timeoutMs: number) => Promise<any>;
     verificationContext: () => unknown;
     lastModelWork: () => string;
+    lastRoleCallId?:()=>string|undefined;
+    settleSemanticReview?:(id:string,rejected:boolean)=>Promise<void>;
     knownRawRefs: () => string[];
     signal: AbortSignal;
     onStop: (confirmed: boolean) => void;
@@ -159,7 +162,7 @@ export async function executeVerification(input: {
             try {
                 if (c.method === 'command') {
                     const o = await command(c.argv, checkProject, Math.min(120000, c.timeoutMs));
-                    observation = { expected: { exit: c.expectedExit, stdoutIncludes: c.expectedStdout }, ...o, status: !o.timedOut && o.exit.code === c.expectedExit && o.stdout.includes(c.expectedStdout) ? 'PASS' : o.timedOut || [71, 126, 127].includes(o.exit.code ?? -1) ? 'ERROR' : 'FAIL' };
+                    observation = commandObservation(c,o);
                 }
                 else if (c.method === 'http' || c.method === 'browser') {
                     const checkDeadline = Math.min(state.deadline, Date.now() + Math.min(c.timeoutMs, 180000));
@@ -175,9 +178,11 @@ export async function executeVerification(input: {
                     const semanticIndex = JSON.stringify({file:semanticEvidenceRef,observations:reviewObservationIndex(semanticEvidence)});
                     const semanticSchema = { type: 'object', additionalProperties: false, required: ['verdict', 'evidencePaths', 'scope', 'limitations'], properties: { verdict: { enum: ['PASS', 'FAIL', 'INCONCLUSIVE'] }, evidencePaths: { type: 'array', items: { type: 'string' } }, scope: { type: 'string' }, limitations: { type: 'string' } } };
                     let review = JSON.parse(await model('semantic', `Independent runtime context: ${JSON.stringify(verificationContext())}. Review only this original requirement against actual project files. Never claim machine execution. Original: ${prompt}\nScope: ${c.requirement}\nActual preceding runner and platform evidence index: ${semanticIndex}. ${readReviewEvidence} Repository task: ${Boolean(state.repo)}; original-repository and patch checks are NOT_APPLICABLE for a new project. Review only semantic/static quality; do not declare runtime evidence missing merely because you did not execute it yourself when it is supplied above. Do not invent new required criteria. Cite candidate-relative paths or observation:<id> for these actual observations.`, 'read-only', semanticSchema));
+                    const semanticCall=input.lastRoleCallId?.();
                     const corrected = await repairSemanticReferences({ review, files: before, observations: [...observations, ...state.trustedVerificationEvidence], roots: [path.join(lastModelWork(), 'project')], knownRawRefs: knownRawRefs(), repair: async (feedback) => JSON.parse(await model('semantic-references', `Correct citation references ONLY. Do not change verdict, scope or limitations. Preserve already valid citations. Do not replace a failed or unverified observation with a claim of success. Read actual candidate files if necessary; cite only supplied current observations, candidate files or recorded raw logs. If evidence is unavailable return original references so the runtime rejects them. Original requirement: ${prompt}\nCurrent actual evidence index: ${semanticIndex}. ${readReviewEvidence}\nCitation feedback: ${JSON.stringify(feedback)}`, 'read-only', { type: 'object', additionalProperties: false, required: ['evidencePaths'], properties: { evidencePaths: { type: 'array', items: { type: 'string' } } } })) });
                     review = corrected.review;
                     const { invalidEvidencePaths, referenceCorrection } = corrected;
+                    if(semanticCall)await input.settleSemanticReview?.(semanticCall,review.verdict==='FAIL'&&!invalidEvidencePaths.length&&review.evidencePaths.length>0);
                     observation = { review, invalidEvidencePaths, referenceCorrection, evidenceHint: invalidEvidencePaths.length ? 'Use candidate-relative files, observation:<actual check ID>, or an existing recorded native call log; unknown external files are not evidence.' : undefined, status: review.verdict === 'PASS' && review.evidencePaths.length && !invalidEvidencePaths.length ? 'PASS' : review.verdict === 'FAIL' ? 'FAIL' : 'INCONCLUSIVE' };
                 }
                 else

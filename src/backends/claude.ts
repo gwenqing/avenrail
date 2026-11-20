@@ -20,11 +20,11 @@ export function supportedClaudeVersion(raw:string):boolean {
   return [major,minor,patch].every(Number.isSafeInteger)&&
     (major>2 || major===2&&(minor>1 || minor===1&&patch>=248));
 }
-export function claudeArguments(input:{configFile:string;settingsFile:string;schema?:string;threadId?:string;model?:string}) {
+export function claudeArguments(input:{configFile:string;settingsFile:string;schema?:string;threadId?:string;model?:string;maxBudgetUsd?:number}) {
   return ['--print','--verbose','--output-format','stream-json','--restricted','--tools','',
     '--strict-mcp-config','--mcp-config',input.configFile,'--setting-sources','',
     '--settings',input.settingsFile,'--permission-mode','dontAsk','--allowedTools','mcp__avenrail__run',
-    '--disable-slash-commands',...(input.model?['--model',input.model]:[]),...(input.schema?['--json-schema',input.schema]:[]),
+    '--disable-slash-commands',...(input.maxBudgetUsd?['--max-budget-usd',String(input.maxBudgetUsd)]:[]),...(input.model?['--model',input.model]:[]),...(input.schema?['--json-schema',input.schema]:[]),
     ...(input.threadId?['--resume',input.threadId]:[])];
 }
 /** Claude owns its agent loop, but its ONLY external tool is the Avenrail broker.
@@ -61,7 +61,7 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
     broker=await openToolBroker({work:input.work,deadline:input.deadline,signal:local.signal,createRunner,logFile:path.join(input.dir,'tools.jsonl')});
     await fs.writeFile(configFile,JSON.stringify({mcpServers:{avenrail:broker.config}}),{flag:'wx',mode:0o600});
     await fs.writeFile(settingsFile,JSON.stringify({disableAllHooks:true,enabledPlugins:{},permissions:{defaultMode:'dontAsk'}}),{flag:'wx',mode:0o600});
-    const argv=claudeArguments({configFile,settingsFile,schema,threadId:input.threadId,model:input.model});
+    const argv=claudeArguments({maxBudgetUsd:input.maxBudgetUsd,configFile,settingsFile,schema,threadId:input.threadId,model:input.model});
     // Parse the full security argv without a prompt/model call. Version is the
     // support guarantee: --help may short-circuit validation in some CLI builds,
     // so a successful preflight is NOT proof of runtime isolation semantics.
@@ -96,7 +96,7 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
   try{raw=await fs.readFile(path.join(input.dir,'stdout.jsonl'),'utf8');}catch{}
   try{diagnostic=await fs.readFile(path.join(input.dir,'stderr.log'),'utf8');}catch{}
   const parsed=claudeOutput(raw,Boolean(input.schema),input.threadId);
-  facts.threadId=parsed.threadId;facts.usage=parsed.usage;facts.outputMessage=parsed.outputMessage;
+  facts.threadId=parsed.threadId;facts.usage=parsed.usage;facts.reportedCostUsd=parsed.reportedCostUsd;facts.outputMessage=parsed.outputMessage;
   facts.malformed=parsed.malformed;facts.nativeDiagnostics=parsed.errors;facts.end=new Date().toISOString();
   facts.error=error?String(error):undefined;
   facts.status=!facts.stopConfirmed?'STOP_UNCONFIRMED':input.signal.aborted?'CANCELLED':Date.now()>=input.deadline?'DEADLINE':

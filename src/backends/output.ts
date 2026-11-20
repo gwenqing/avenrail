@@ -20,7 +20,7 @@ export function claudeOutput(raw:string, structured=false, expectedSession?:stri
       if (e.type==='result') {
         if (result) malformed=true;
         result=e;
-        if (e.subtype!=='success' || e.is_error!==false) errors.push(String(e.subtype??'failed-result'));
+        if (e.subtype!=='success' || e.is_error!==false) errors.push(e.is_error===true&&typeof e.result==='string'&&/not logged in/i.test(e.result)?'Not logged in':String(e.subtype??'failed-result'));
       } else if (result && ['assistant','user','stream_event'].includes(e.type)) malformed=true;
       if (e.type==='error') errors.push(JSON.stringify(e));
     } catch { malformed=true; }

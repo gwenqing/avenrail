@@ -1,3 +1,4 @@
+import {candidateReview,rememberRejection} from '../agents/role-router.js';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -33,10 +34,22 @@ export async function recoverInterruptedRun(state:any,root:string){
   const dir=path.join(root,'calls',entry.name);if(state.calls.some((c:any)=>c.dir===dir))continue;
   const read=(name:string)=>fs.readFile(path.join(dir,name),'utf8').then(JSON.parse).catch(()=>({}));
   const original=await read('summary.json'),intent=await read('intent.json');
-  state.calls.push({...intent,...original,dir,role:entry.name.replace(/^\d+-/,''),status:'INTERRUPTED',originalStatus:original.status,stopConfirmed:true,crashRecovery:event.cleanupProof});
+  const route=await read('route.json');
+  if(route.id&&route.candidateId&&state.routing&&candidateReview(route.callKind)&&
+     (original.status==='GENERATED'||!original.status&&state.activeRoute?.id===route.id)){
+     (state.unsettledReviews??=[]).push(route);
+  }
+  if(route.id&&state.routing&&route.callKind==='executor'&&!state.routing.writers.includes(route.backend))state.routing.writers.push(route.backend);
+  state.calls.push({...intent,...original,...route.id?{route}:{},dir,role:entry.name.replace(/^\d+-/,''),status:'INTERRUPTED',originalStatus:original.status,stopConfirmed:true,crashRecovery:event.cleanupProof});
  }
+ if(state.routing)for(const review of state.unsettledReviews??[]){
+    // Owner died between a review invocation and committing its disposition. A fresh vote
+    // cannot erase a possible rejection. Require a new candidate and retain the raw call.
+    rememberRejection(state.routing,review.candidateId,review.id);
+ }
+ delete state.unsettledReviews;
  if(state.pendingDecision){state.history.push({revision:state.revision,decision:state.pendingDecision,result:{status:'INTERRUPTED',error:'Task owner exited without finalizing this operation',crashRecovery:event.cleanupProof},origin:'crash-recovery'});state.revision++;}
- delete state.pendingDecision;delete state.pendingFollowUp;delete state.executorSession;delete state.executorThread;
+ delete state.activeRoute;delete state.pendingDecision;delete state.pendingFollowUp;delete state.executorSession;delete state.executorThread;
  state.verification=null;state.verificationId='';state.lastCoverageReview=null;
  if(!state.initializing){
   const source=path.join(state.work,'project');state.durableCheckpoint=await saveCheckpoint(root,source);state.checkpointManifest=state.durableCheckpoint.files;

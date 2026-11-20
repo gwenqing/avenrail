@@ -1,3 +1,5 @@
+import {verifyReviewReceipt,newRouter,parseRolePolicy} from '../agents/role-router.js';
+import {readDeliveryReport} from '../delivery/review-bundle.js';
 import {deferredDeliveryFailures} from '../delivery/delivery.js';
 import {SupervisorProgressMonitor} from './supervisor-progress.js';
 import {currentScopeAudit} from '../acceptance/scope-audit.js';
@@ -74,6 +76,13 @@ async function supervise(input:SupervisedInput,options:Options,data:string,root:
     Object.assign(record,{status:'RUNNING',phase:'starting',model,modelMode,backend,stallSeconds,milestoneSeconds,deadline:unlimited?null:deadline,
         ownerSession,runId:input.resumeId??prior?.runId??'next-'+new Date().toISOString().replace(/[:.]/g,'-'),
         runtime:input.useInstalledRuntime?canonicalRuntime:prior?.runtime??path.resolve(options.runtimeRoot??canonicalRuntime)});
+    const policy=input.rolePolicy===undefined?savedRun?.routing?.policy??prior?.routing?.policy:parseRolePolicy(input.rolePolicy);
+    if(policy){
+        const configured=newRouter(parseRolePolicy(policy));
+        if((savedRun&&savedRun.routing?.digest!==configured.digest)||(prior?.routing&&prior.routing.digest!==configured.digest))throw Error('Role policy is fixed on resume');
+        if(input.supervisorModel!==undefined||input.executor!==undefined||input.model!==undefined)throw Error('Role policy defines all model bindings');
+        record.routing??=configured;
+    }
     preserveSupervisorScope(record,savedRun??{originalRequest:input.prompt});
     let state:any=savedRun;
     let next:RunNextInput={...input,dataDir:data,runId:input.resumeId?undefined:record.runId};
@@ -106,6 +115,7 @@ async function supervise(input:SupervisedInput,options:Options,data:string,root:
         return loaded;
     }
     async function publishDelivery(){
+        if(record.routing?.digest!==state.routing?.digest)throw Error('Supervised routing policy changed');
         await validateSupervisedDelivery(state);
         await atomic(path.join(state.delivery,'supervision.json'),{status:'SUCCESS',supervisorId:id,
             model,backend,candidateId:state.candidateId,verificationId:state.verificationId,
@@ -164,11 +174,18 @@ async function supervise(input:SupervisedInput,options:Options,data:string,root:
                     rejected:h.result?.rejected,error:h.result?.error})),unchangedFailure:record.unchangedFailure,
                 workerResult:path.join(attempt,'result.json'),runRoot:state?.root,runtime:record.runtime};
             await atomic(path.join(attempt,'diagnostic.json'),diagnostic);
-            const diagnosticRoots=await supervisorDiagnosticRoots(record.runtime,attempt,data,state);
+            const routing=record.routing?{pending:record,router:record.routing,root:path.join(data,'runs',record.runId),state:state??{id:record.runId},save}:undefined;
+            const diagnosticRoots=routing?[path.join(record.runtime,'src'),path.join(attempt,'diagnostic.json'),...state?[path.join(state.root,'verifications')].filter(()=>Boolean(state.verificationId)):[]]:
+                await supervisorDiagnosticRoots(record.runtime,attempt,data,state);
+            const controllerFailure=state?.calls?.at(-1);
+            const maySwitch=routing&&controllerFailure?.route?.role==='controller'&&state.stopConfirmed&&
+                (controllerFailure.status!=='GENERATED'||state.lastRoleFailure?.category==='PROTOCOL'||state.error?.includes('decision'));
             const decision=supervisorDecision(await supervisorAgent({directory:path.join(attempt,'diagnosis'),
                 work:path.join(attempt,'agent-work'),readRoots:diagnosticRoots,
-                backend,model,deadline,signal:abort.signal,stallMs:stallSeconds*1000,maxMs:milestoneSeconds*1000,schema:supervisorSchema,
+                routing,backend,model,deadline,signal:abort.signal,stallMs:stallSeconds*1000,maxMs:milestoneSeconds*1000,
+                schema:maySwitch?{...supervisorSchema,required:[...supervisorSchema.required,'switchController'],properties:{...supervisorSchema.properties,switchController:{type:'boolean'}}}:supervisorSchema,
                 prompt:`You are the outer Avenrail supervisor. Diagnose why the inner development task stopped or stalled.
+${maySwitch?"On resume you may set switchController=true to use the next authorized Controller after this confirmed failed call.":""}
 Observed index: ${JSON.stringify(diagnostic)}. Read the referenced raw evidence and source, in bounded slices.
 Read and cite only these authorized roots and their descendants: ${JSON.stringify(diagnosticRoots)}. A root directory itself may be cited for an observed directory listing. Other recorded paths do not grant access; use preserved evidence inside the authorized roots instead.
 Write a concise diagnosis and nextRequest in Simplified Chinese for the local user; preserve exact paths and identifiers.
@@ -196,12 +213,13 @@ ${state?.executorModel??input.model??'default'}; model choice and total task dea
                 const failures:string[]=[];
                 for(let retry=1;retry<=3&&!abort.signal.aborted;retry++){
                     try{
-                        repaired=await repairSupervisorRuntime({source:record.runtime,
-                            directory:path.join(attempt,'runtime-repair-'+retry),additionalReadRoots:[attempt],
-                            runRoot:state?.root,diagnosis:JSON.stringify({diagnostic,decision,previousRepairFailures:failures}),
+                        repaired=await repairSupervisorRuntime({routing,source:record.runtime,
+                            directory:path.join(attempt,'runtime-repair-'+retry),additionalReadRoots:routing?diagnosticRoots:[attempt],
+                            runRoot:routing?undefined:state?.root,diagnosis:JSON.stringify({diagnostic,decision,previousRepairFailures:failures}),
                             backend,model,deadline,signal:abort.signal,stallMs:stallSeconds*1000,maxMs:milestoneSeconds*1000});
                         break;
                     }catch(error){
+                        if(String(error).includes('STOP_UNCONFIRMED')||routing)throw error;
                         failures.push(String(error));
                         await event('repair-rejected',String(error));
                     }
@@ -222,7 +240,8 @@ ${state?.executorModel??input.model??'default'}; model choice and total task dea
                 requestedNextStep:decision.nextRequest,trust:'Diagnostic only. Normal verification and coverage gates still apply.'});
             next={prompt:state?'':input.prompt,dataDir:data,resumeId:state?record.runId:undefined,runId:state?undefined:record.runId,
                 maxSeconds:record.runId||unlimited?input.maxSeconds:Math.max(0.001,(deadline-Date.now())/1000),
-                unlimited,observationFile:note,
+                unlimited,observationFile:note,rolePolicy:policy,
+                supervisorControllerFallback:maySwitch&&decision.action==='resume'&&decision.switchController===true?controllerFailure.route.id:undefined,
                 ...state?{}:{repo:input.repo,executor:input.executor,model:input.model,envFile:input.envFile,
                     installDependencies:input.installDependencies,planGroupSize:input.planGroupSize,
                     maxDecisions:input.maxDecisions,maxWork:input.maxWork},
@@ -231,7 +250,7 @@ ${state?.executorModel??input.model??'default'}; model choice and total task dea
         }
         if(abort.signal.aborted){record.status=Date.now()>=deadline?'DEADLINE':'CANCELLED';record.phase='stopped';}
     }catch(error){
-        record.status=abort.signal.aborted?Date.now()>=deadline?'DEADLINE':'CANCELLED':'NEEDS_ATTENTION';
+        record.status=String(error).includes('STOP_UNCONFIRMED')?'STOP_UNCONFIRMED':abort.signal.aborted?Date.now()>=deadline?'DEADLINE':'CANCELLED':'NEEDS_ATTENTION';
         record.phase=abort.signal.aborted?'stopped':'supervisor-error';record.error=String(error);
     }
     finally{
@@ -315,7 +334,8 @@ export async function validateSupervisedDelivery(state:any) {
     const readiness=currentCandidateReadiness(state,files,scope.review.deliverables);
     // Implementation readiness is always required; cannot be skipped
     if(!readiness?.accepted)throw Error('Supervised delivery implementation readiness is missing, rejected or stale');
-    const report=await read(path.join(state.delivery,'report.json'));
+    const report=await readDeliveryReport(state.delivery);
+    await verifyReviewReceipt(state,report?.coverage);
     // Verification report MUST exist and have observations
     if(!report?.verification)throw Error('Supervised delivery verification report is missing');
     if(!report.verification.observations || report.verification.observations.length === 0)throw Error('Supervised independent delivery gate rejected: missing verification observations');

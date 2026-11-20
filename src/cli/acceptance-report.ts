@@ -1,3 +1,4 @@
+import {loadReview} from '../delivery/review-bundle.js';
 import { promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -6,6 +7,32 @@ import { currentCoverageReview } from '../acceptance/coverage.js';
 function html(value: unknown) {
   const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? '';
   return text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+}
+
+/** Export the compact pages next to the requested HTML, without expanding observation shards. */
+async function exportPortablePages(delivery:string, output:string) {
+  const source=await fs.realpath(delivery);
+  const parent=await fs.realpath(path.dirname(path.resolve(output)));
+  if(parent===source || parent.startsWith(source+path.sep))throw Error('Export outside the original delivery directory');
+  const file=path.join(parent,path.basename(output));
+  const assets=path.basename(file)+'.assets';
+  const directory=path.join(parent,assets);
+  const temporary=path.join(parent,'.avenrail-report-'+randomUUID());
+  await loadReview(source);
+  const index=await fs.readFile(path.join(source,'review.html'),'utf8');
+  await fs.mkdir(directory,{mode:0o700});
+  try {
+    const assetsRoot=path.join(source,'review');
+    for(const name of await fs.readdir(assetsRoot)){
+      await fs.cp(path.join(assetsRoot,name),path.join(directory,name),{recursive:true,errorOnExist:true,force:false});
+    }
+    await fs.writeFile(temporary,index.replaceAll('href="review/','href="'+encodeURIComponent(assets)+'/'),{flag:'wx',mode:0o600});
+    await fs.link(temporary,file);
+  } catch(error){
+    await fs.rm(directory,{recursive:true,force:true});
+    throw error;
+  } finally {await fs.rm(temporary,{force:true});}
+  return file;
 }
 
 export async function exportAcceptanceReport(root: string, state: any, output: string) {
@@ -19,6 +46,10 @@ export async function exportAcceptanceReport(root: string, state: any, output: s
     const expected = path.join(root,'delivery-' + state.verificationId);
     if (state.delivery !== expected || !bound) throw Error('Delivery binding mismatch');
     const report = JSON.parse(await fs.readFile(path.join(expected,'report.json'),'utf8'));
+    if(report.format==='avenrail-review-v1'){
+      if(report.candidateId!==state.candidateId || report.verificationId!==state.verificationId)throw Error('Delivery report binding mismatch');
+      return {runId:path.basename(root),status:state.status,report:await exportPortablePages(expected,output)};
+    }
     if (report.candidateId !== state.candidateId || report.verification?.verificationId !== state.verificationId ||
         report.verification.candidateId !== state.candidateId || report.verification.contractDigest !== current.contractDigest ||
         report.verification.planDigest !== current.planDigest || report.acceptanceContract?.digest !== current.contractDigest)

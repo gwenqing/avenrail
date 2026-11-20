@@ -21,6 +21,7 @@ async function manifest(root){
 const atomic=async(file,value)=>{await fs.writeFile(file+'.tmp',JSON.stringify(value));await fs.rename(file+'.tmp',file);};
 async function scenario(name){
  const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-loop-')),workspaces=[];
+ const routed=name.startsWith('routing-');
  const stagedDelivery=name.startsWith('staged-delivery-');
  const originalRepo=(stagedDelivery||['existing-repo','claude-existing-repo'].includes(name))?path.join(root,'original'):undefined;
  if(originalRepo){await fs.mkdir(originalRepo);await fs.writeFile(path.join(originalRepo,'app.mjs'),'console.log(1);\n');await fs.writeFile(path.join(originalRepo,'untouched.txt'),'keep\n');}
@@ -34,7 +35,7 @@ async function scenario(name){
  const requirements=[{id:'R1',text:design?(name==='document-audit'?'Produce an audit report.':'Only write a design document.'):'Return 2.',sourceQuote:design?original:'Return 2.',evidenceKind:design?'semantic':'behavior'}];
  if(omission||scopeCase)requirements.push({id:'R2',text:'Preserve input.',sourceQuote:'Preserve input.',evidenceKind:'behavior'});
  const unlimitedResume=name==='unlimited-resume';
- const steps=name==='plan-stall'?['delegate','verify','inspect','verify','verify','verify']:name==='plan-feedback-repair'?['delegate','verify','verify','finalize']:name==='audit-only'?['delegate','verify','stop']:name==='audit-repair'?['delegate','delegate','verify','finalize']:name==='scope-missing'?['delegate','stop']:name==='scope-repair'?['delegate','delegate','verify','finalize']:unlimitedResume?['delegate','delegate','verify','finalize']:name==='no-contract'?['delegate','stop']:(name==='stale'||name==='syntax-repair')?['delegate','verify','verify','finalize','stop']:name==='downgrade'?['delegate','verify','delegate','stop']:['delegate','verify','finalize','stop'];
+ const steps=name==='routing-quality'?['delegate','delegate','verify','finalize']:name==='plan-stall'?['delegate','verify','inspect','verify','verify','verify']:name==='plan-feedback-repair'?['delegate','verify','verify','finalize']:name==='audit-only'?['delegate','verify','stop']:name==='audit-repair'?['delegate','delegate','verify','finalize']:name==='scope-missing'?['delegate','stop']:name==='scope-repair'?['delegate','delegate','verify','finalize']:unlimitedResume?['delegate','delegate','verify','finalize']:name==='no-contract'?['delegate','stop']:(name==='stale'||name==='syntax-repair')?['delegate','verify','verify','finalize','stop']:name==='downgrade'?['delegate','verify','delegate','stop']:['delegate','verify','finalize','stop'];
  let executorWorkspace;let index=0,verifiers=0,executors=0,state,leasesReleased=0,commands=0,syntaxProbes=0;const roles=[],requestTrace=[];
  const initialListeners={sigint:process.listenerCount('SIGINT'),sigterm:process.listenerCount('SIGTERM')};
  const persist=async(file,value)=>{if(name==='metrics-write-error'&&path.basename(file)==='metrics.json')throw Error('Injected metrics write failure');if(name==='persistence-error'&&path.basename(file)==='run.json'&&value.calls?.some(c=>/executor$/.test(c.dir)))throw Error('Injected state persistence failure');return atomic(file,value);};
@@ -71,6 +72,7 @@ async function scenario(name){
    if(name==='downgrade'&&index===3)taskView={requirements:requirements.map(r=>({...r,evidenceKind:'semantic'})),preserve:[],unknowns:[],nextWork:[]};
    response={basedOnRevision:state.revision,reason:'Deterministic integration fixture',evidenceRefs:[],expectedObservation:'',kind,request:'Fixture action',candidateId:state.candidateId,verificationId:state.verificationId,session:unlimitedResume&&index===2?'reuse':'fresh',taskView,onSuccess:automatic?(kind==='delegate'?'verify-and-finalize':kind==='verify'?'finalize':'return'):'return',reuseVerificationId:reuse&&index===2?(state.reusablePlans[0]?.verificationId??'missing'):''};
    if(name==='reuse-tampered'&&index===2){const runRoot=path.resolve(input.dir,'../..');await fs.appendFile(path.join(runRoot,'verifications',response.reuseVerificationId,'plan.json'),' ');}
+   if(name==='routing-quality'&&index===2)Object.assign(response,{nextExecutor:'claude',reason:'Repair the missing implementation',expectedObservation:'app.mjs exists',evidenceRefs:state.qualityEvidence});
    if(name==='auto-forged')response.origin='controller-authorized-follow-up';
   }else if(role==='scope-audit'){
    const persisted=JSON.parse(await fs.readFile(path.join(path.resolve(input.dir,'../..'),'run.json'),'utf8'));
@@ -89,7 +91,7 @@ async function scenario(name){
    response={contractProblems:[],deliverables:[{deliverableId:'product',present,artifactKind:present?(design?'document':'implementation'):'document',evidencePaths:present?[expected]:[],reason:present?'Read the requested artifact':'Only audit output exists; executable artifact is missing'}]};
   }else if(role==='executor'){
    executorWorkspace=input.work;executors++;
-   if(name==='audit-only'||name==='audit-repair'&&executors===1||name==='staged-delivery-no-source'){
+   if(name==='routing-quality'&&executors===1||name==='audit-only'||name==='audit-repair'&&executors===1||name==='staged-delivery-no-source'){
     if(name==='staged-delivery-no-source')await fs.unlink(path.join(input.work,'project','app.mjs'));
     await fs.writeFile(path.join(input.work,'project','scope-audit.json'),JSON.stringify({complete:false}));
     response='Audit complete; implementation claimed ready';
@@ -141,7 +143,10 @@ async function scenario(name){
   './verification-tools.js':{planSchema:{required:['checks'],properties:{checks:{items:{required:['id'],properties:{id:{type:'string'}}}}}},webCheck:async()=>{throw Error('Unexpected web fixture');}},
   './command-runner.js':{commandRunner},
   './project.js':{copySnapshot:(from,to)=>fs.cp(from,to,{recursive:true}),digest:hash,fileManifest:manifest,projectFacts:async project=>({files:await manifest(project)}),sameFiles:(a,b)=>JSON.stringify(a)===JSON.stringify(b),copyInput:async(from,to)=>{await fs.cp(from,to,{recursive:true});return {source:from,head:null,gitStatus:null,metadataStatus:'NO_GIT',omissions:[],files:await manifest(to)};},writePatch:async(work,destination,run)=>{const result=await run({argv:['git','diff','--no-index','--binary','--','baseline','project'],cwd:work,timeoutMs:5000});if(![0,1].includes(result.exit.code))throw Error(result.stderr);await fs.writeFile(destination,result.stdout);return {bytes:Buffer.byteLength(result.stdout),sha256:hash(result.stdout),rawRef:result.stdoutFile,apply:'git apply -p2 change.patch'};},observeInput:async root=>({files:await manifest(root),head:null,gitStatus:null,metadataStatus:'NO_GIT'})},
-  './executors/backend.js':{getBackend:id=>({id,execute:async input=>{const r=await execute(input);r.backend=id;const stream=await fs.readFile(path.join(input.dir,'stdout.jsonl'),'utf8');r.outputMessage=JSON.parse(stream.trim()).item.text;return r;}})},
+  './executors/backend.js':{getBackend:id=>({id,execute:async input=>{
+   if(name==='routing-unknown-stop'&&input.dir.endsWith('-executor'))return {backend:id,work:input.work,status:'STOP_UNCONFIRMED',stopConfirmed:false,failure:{category:'NETWORK'}};
+   if(name==='routing-fallback'&&id==='claude'&&input.dir.endsWith('-controller'))return {backend:id,status:'BLOCKED',stopConfirmed:true,work:input.work,failure:{category:'QUOTA'}};
+   const r=await execute(input);r.backend=id;const stream=await fs.readFile(path.join(input.dir,'stdout.jsonl'),'utf8');r.outputMessage=JSON.parse(stream.trim()).item.text;return r;}})},
   './executors/codex.js':{execute,codexPath:process.execPath},'./process.js':{monitorOwned:()=>{}},
   './workspace.js':{acquireLease:async()=>({release:async()=>{leasesReleased++;}}),assertControlLocation:async()=>{}},'./run.js':{atomic:persist}
  };
@@ -175,7 +180,11 @@ async function scenario(name){
   let result=await entry.namespace.runNext({prompt:original,repo:originalRepo,maxSeconds:60,unlimited:name==='plan-stall',
     maxDecisions:name==='auto-budget'||unlimitedResume?1:24,maxWork:unlimitedResume?1:undefined,
     model:unlimitedResume?'fixture-first':undefined,followUps:name!=='auto-disabled',
-    executor:name.startsWith('claude-')?'claude':'codex',dataDir});
+    ...routed?{rolePolicy:{version:1,maxCalls:26,maxSwitches:2,independentReview:name!=='routing-quality',independentRepairReview:false,
+        allow:{codex:['source','task-evidence'],claude:['source','task-evidence']},roles:{
+          controller:(name==='routing-fallback'?['claude','codex']:['codex']).map(backend=>({backend})),
+          executor:[{backend:'codex'},{backend:'claude'}],verifier:[{backend:'claude'}],reviewer:[{backend:name==='routing-conflict'?'codex':'claude'}],supervisor:[{backend:'codex'}]}}}
+        :{executor:name.startsWith('claude-')?'claude':'codex'},dataDir});
   let stoppedBeforeResume;
   const runFile=path.join(result.root,'run.json');
   if(unlimitedResume){
@@ -185,9 +194,15 @@ async function scenario(name){
    await atomic(runFile,initial);
    result=await entry.namespace.runNext({prompt:'',resumeId:result.id,maxSeconds:60,unlimited:true,model:'fixture-second',dataDir});
   }
+  if(name==='routing-success'&&process.argv.includes('--export-routed-review')){
+   const out=process.argv[process.argv.indexOf('--export-routed-review')+1];
+   if(!out||!result.delivery)throw Error('Expected output directory and successful fixture delivery');
+   await fs.mkdir(out,{recursive:false});
+   await fs.cp(result.delivery,out,{recursive:true});
+  }
   const saved=JSON.parse(await fs.readFile(runFile,'utf8'));
   const metrics=await fs.readFile(path.join(result.root,'metrics.json'),'utf8').then(JSON.parse).catch(()=>null);
-  return {status:result.status,savedStatus:saved.status,stoppedBeforeResume,unlimited:saved.unlimited,model:saved.executorModel,executors,verifiers,commands,syntaxProbes,executorBackend:saved.executorBackend,executorSession:saved.executorSession,planRecords:saved.planRecords,contractDigest:saved.acceptanceContract?.digest,
+  return {routeCalls:saved.calls.map(c=>c.route).filter(Boolean),routeChanges:saved.routeChanges,rejections:saved.routing?.rejections,error:saved.error,status:result.status,savedStatus:saved.status,stoppedBeforeResume,unlimited:saved.unlimited,model:saved.executorModel,executors,verifiers,commands,syntaxProbes,executorBackend:saved.executorBackend,executorSession:saved.executorSession,planRecords:saved.planRecords,contractDigest:saved.acceptanceContract?.digest,
    originalUnchanged:originalRepo?JSON.stringify(originalFiles)===JSON.stringify(await manifest(originalRepo)):null,
    patchExists:result.delivery&&originalRepo?await fs.stat(path.join(result.delivery,'change.patch')).then(s=>s.size>0,()=>false):false,
    metricsWarning:saved.metricsWarning??null,roles,requestTrace,metrics,stopConfirmed:result.stopConfirmed,leasesReleased,partial:result.partial??null,
@@ -199,6 +214,6 @@ async function scenario(name){
  }catch(error){if(name!=='persistence-error')throw error;return {thrown:String(error),roles,leasesReleased,listenerDelta:{sigint:process.listenerCount('SIGINT')-initialListeners.sigint,sigterm:process.listenerCount('SIGTERM')-initialListeners.sigterm}};
  }finally{await fs.rm(root,{recursive:true,force:true});for(const workspace of workspaces)await fs.rm(workspace,{recursive:true,force:true});}
 }
-const names=process.argv.includes('--staged-delivery')?['staged-delivery-valid','staged-delivery-bad-patch','staged-delivery-no-source']:['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--completion')?['plan-stall','plan-feedback-repair','audit-only','audit-repair','document-audit','scope-missing','scope-repair','unlimited-resume','syntax-repair','auto-happy','auto-design','auto-omission','auto-fail','auto-stop-unconfirmed','auto-partial','auto-budget','auto-disabled','reuse-repair','reuse-guard','reuse-tampered','claude-loop','claude-repair','claude-existing-repo']:[]),...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
+const names=process.argv.includes('--routes')?['routing-success','routing-fallback','routing-quality','routing-conflict','routing-unknown-stop']:process.argv.includes('--staged-delivery')?['staged-delivery-valid','staged-delivery-bad-patch','staged-delivery-no-source']:['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--completion')?['plan-stall','plan-feedback-repair','audit-only','audit-repair','document-audit','scope-missing','scope-repair','unlimited-resume','syntax-repair','auto-happy','auto-design','auto-omission','auto-fail','auto-stop-unconfirmed','auto-partial','auto-budget','auto-disabled','reuse-repair','reuse-guard','reuse-tampered','claude-loop','claude-repair','claude-existing-repo']:[]),...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
 const result={};for(const name of names)result[name]=await scenario(name);
 console.log(JSON.stringify(result));

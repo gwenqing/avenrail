@@ -1,8 +1,10 @@
+import {newRouter,routeBinding,beginRoute,switchRoute,recordRouteEvent,writerDidNotAct,serviceFault} from '../agents/role-router.js';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {getBackend} from '../backends/backend.js';
-import type {BackendId,NativeRequest} from '../backends/types.js';
+import {prepareRoleCall,readRoleOutput} from '../agents/role-runner.js';
+import type {BackendId} from '../backends/types.js';
 import {spawnSupervised} from '../runtime/process-scope.js';
 import {monitorOwned} from '../runtime/process.js';
 import {fileManifest,sameFiles} from '../workspace/project.js';
@@ -11,36 +13,53 @@ import {atomic} from './run.js';
 import {watchSupervisorCall} from './supervisor-watchdog.js';
 
 export const canonicalRuntime=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
+type SupervisorSwitch={id:string;kind:string;from:ReturnType<typeof routeBinding>;to:ReturnType<typeof routeBinding>;category:string;receipt:string};
+type RoutingContext={pending:{pendingSupervisorSwitch?:SupervisorSwitch};router:ReturnType<typeof newRouter>;state:any;root:string;save:()=>Promise<void>};
 export type SupervisorAgentInput={
     directory:string;work:string;readRoots:string[];prompt:string;schema:object;
     model?:string|null;backend:BackendId;deadline:number;signal:AbortSignal;write?:boolean;
+    routing?:RoutingContext;callKind?:string;repairWriter?:BackendId;
     stallMs?:number;maxMs?:number;
 };
 export async function supervisorAgent(input:SupervisorAgentInput) {
-    await fs.mkdir(input.directory,{recursive:true});
-    await fs.mkdir(input.work,{recursive:true});
-    // .local is already excluded from runtime source manifests. Keep HOME/TMPDIR
-    // inside the role's existing write boundary, never in the source root.
-    const scratch=path.join(input.work,'.local','supervisor-scratch');
-    await fs.mkdir(scratch,{recursive:true});
-    const schema=path.join(input.directory,'schema.json');
-    await atomic(schema,input.schema);
-    const request:NativeRequest={work:input.work,dir:input.directory,prompt:input.prompt,
-        model:input.model??undefined,deadline:input.deadline,signal:input.signal,
-        sandbox:input.write?'workspace-write':'read-only',readRoots:input.readRoots,
-        scoped:true,schema,scratch};
-    const backend=getBackend(input.backend),attempts=[];
-    // Retry a stopped, read-only transport failure once. Writes are never
-    // retried here, and authorization/quota/protocol failures are not retries.
+    const attempts=[],ctx=input.routing,kind=input.callKind??'supervisor-diagnosis';
+    async function settlePendingSwitch(){
+        const event=ctx?.pending.pendingSupervisorSwitch;
+        if(!ctx||!event)return;
+        await recordRouteEvent(ctx.root,ctx.router,'switch',event);
+        switchRoute(ctx.router,event.to,true);
+        delete ctx.pending.pendingSupervisorSwitch;await ctx.save();
+    }
+    await settlePendingSwitch();
+    let route=ctx?routeBinding(ctx.router,kind,{environment:Boolean(ctx.state.environment?.names?.length),repairWriter:input.repairWriter}):undefined;
+    // Each configured binding is tried at most once. Legacy read-only calls retain their retry.
     for(let attempt=1;attempt<=2;attempt++){
         input.signal.throwIfAborted();
         const dir=attempt===1?input.directory:path.join(input.directory,'retry-'+attempt);
-        const {result,reason,receipt}=await watchSupervisorCall({...request,dir},r=>backend.execute(r),
+        const before=ctx&&input.write?await fileManifest(input.work):undefined;
+        const backend=getBackend(route?.backend??input.backend);
+        const identity=ctx&&route?beginRoute(ctx.router,route,ctx.state):undefined;
+        if(ctx&&identity){
+            await recordRouteEvent(ctx.root,ctx.router,'call',identity);
+            await ctx.save();
+        }
+        const prepared=await prepareRoleCall({role:'supervisor', directory:dir, work:input.work,
+            prompt:input.prompt, maxBudgetUsd:route?.maxBudgetUsd, outputSchema:input.schema, model:route?route.model:input.model??undefined,
+            deadline:input.deadline, signal:input.signal, readRoots:input.readRoots,
+            sandbox:input.write?'workspace-write':'read-only'});
+        const {result,reason,receipt}=await watchSupervisorCall(prepared.request,timing=>prepared.execute(backend,timing),
             {stallMs:input.stallMs??900000,maxMs:input.maxMs??2700000});
         const category=(result.failure as {category?:string}|undefined)?.category;
-        attempts.push({attempt,directory:dir,status:result.status,category,reason,receipt,stopConfirmed:result.stopConfirmed});
+        if(identity&&result.backend!==identity.backend)throw Error('Supervisor backend identity mismatch');
+        attempts.push({route:identity,attempt,directory:dir,status:result.status,reportedCostUsd:result.reportedCostUsd,usage:result.usage,category,reason,receipt,stopConfirmed:result.stopConfirmed});
         await atomic(path.join(input.directory,'attempts.json'),attempts);
-        if(!reason&&result.status==='GENERATED')return JSON.parse(result.outputMessage??'');
+        if(!reason&&result.status==='GENERATED')return JSON.parse(await readRoleOutput(prepared,result.outputMessage));
+        if(ctx&&route){
+            if(reason||!['BLOCKED','ERROR'].includes(result.status)||!serviceFault(category)||!result.stopConfirmed||before&&(!writerDidNotAct(result)||!sameFiles(before,await fileManifest(input.work))))throw Error('Supervisor route stopped: '+(reason??category??result.status));
+            const next=routeBinding(ctx.router,kind,{position:route.index+1,environment:Boolean(ctx.state.environment?.names?.length),repairWriter:input.repairWriter});
+            ctx.pending.pendingSupervisorSwitch={id:identity!.id,kind,from:route,to:next,category:category!,receipt};
+            await ctx.save();await settlePendingSwitch();route=next;continue;
+        }
         const retryable=reason==='execution-stall'||reason==='call-deadline'||category==='NETWORK';
         if(attempt===1&&!input.write&&retryable&&Date.now()<input.deadline)continue;
         throw Error('Supervisor model '+(reason??category??result.status)+'; inspect '+receipt);
@@ -71,15 +90,15 @@ export async function runtimeDependencies(runtime:string,expected?:string) {
 }
 
 export async function repairSupervisorRuntime(input:{
-    source:string;directory:string;runRoot?:string;diagnosis:string;model?:string|null;
+    routing?:RoutingContext;source:string;directory:string;runRoot?:string;diagnosis:string;model?:string|null;
     backend:BackendId;deadline:number;signal:AbortSignal;additionalReadRoots?:string[];stallMs?:number;maxMs?:number;
 }) {
     const runtime=path.join(input.directory,'runtime');
     await copySupervisorRuntime(input.source,runtime);
     const dependencies=await runtimeDependencies(runtime);
     const before=await fileManifest(runtime);
-    const roots=[input.source,...input.runRoot?[input.runRoot]:[],...input.additionalReadRoots??[]];
-    const result=await supervisorAgent({directory:path.join(input.directory,'repair'),work:runtime,readRoots:roots,
+    const roots=[...input.routing?[path.join(input.source,'src'),path.join(input.source,'tests')]:[input.source],...input.runRoot?[input.runRoot]:[],...input.additionalReadRoots??[]];
+    const result=await supervisorAgent({directory:path.join(input.directory,'repair'),routing:input.routing,callKind:'supervisor-repair',work:runtime,readRoots:roots,
         model:input.model,backend:input.backend,deadline:input.deadline,signal:input.signal,write:true,stallMs:input.stallMs,maxMs:input.maxMs,
         schema:{type:'object',additionalProperties:false,required:['summary','evidencePaths'],
             properties:{summary:{type:'string'},evidencePaths:{type:'array',items:{type:'string'}}}},
@@ -95,7 +114,9 @@ Return the repair summary in Simplified Chinese and exact source paths supportin
     const after=await fileManifest(runtime);
     await runtimeDependencies(runtime,dependencies);
     const changed=runtimeRepairChanges(before,after);
-    const review=await supervisorAgent({directory:path.join(input.directory,'review'),
+    const repairCall=input.routing?(JSON.parse(await fs.readFile(path.join(input.directory,'repair','attempts.json'),'utf8')).at(-1)).route:undefined;
+    const review=await supervisorAgent({directory:path.join(input.directory,'review'),routing:input.routing,callKind:'supervisor-review',
+        repairWriter:repairCall?.backend,
         work:path.join(input.directory,'review-work'),readRoots:[...roots,runtime],
         model:input.model,backend:input.backend,deadline:input.deadline,signal:input.signal,stallMs:input.stallMs,maxMs:input.maxMs,
         schema:{type:'object',additionalProperties:false,required:['approved','reason'],
@@ -132,7 +153,7 @@ No result is yet certified. Return approved only with concrete supporting reason
     await runtimeDependencies(runtime,dependencies);
     await fs.cp(path.join(testWork,'lib'),path.join(runtime,'lib'),{recursive:true});
     const approval={status:'PASS',source:input.source,runtime,dependencies,changed,manifest:await fileManifest(runtime),checks,
-        summary:result.summary,review,approvedAt:Date.now()};
+        summary:result.summary,review,...repairCall?{repairCall,reviewCall:JSON.parse(await fs.readFile(path.join(input.directory,'review','attempts.json'),'utf8')).at(-1).route}:{},approvedAt:Date.now()};
     await atomic(path.join(input.directory,'approval.json'),approval);
     return approval;
 }

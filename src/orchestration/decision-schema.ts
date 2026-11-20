@@ -7,7 +7,7 @@ Object.assign(decisionSchema.properties,{onSuccess:followUpSchema,reuseVerificat
 
 const actionKeys=['kind','request','candidateId','verificationId','onSuccess','reuseVerificationId'];
 const commonKeys=['basedOnRevision','reason','evidenceRefs','expectedObservation','session','taskView'];
-export function decisionOutputSchema(binding:{original:string;revision:number;candidateId:string;verificationId:string;canFinalize:boolean;previousQuotes:string[];reusableIds:string[]}) {
+export function decisionOutputSchema(binding:{original:string;revision:number;candidateId:string;verificationId:string;canFinalize:boolean;executorChoices?:string[];previousQuotes:string[];reusableIds:string[]}) {
  const root=bindDecisionSchema(decisionSchema,binding.original,binding.previousQuotes);
  const properties=Object.fromEntries(actionKeys.map(key=>[key,root.properties[key]]));
  for(const key of actionKeys)delete root.properties[key];
@@ -22,7 +22,10 @@ export function decisionOutputSchema(binding:{original:string;revision:number;ca
    props.candidateId={type:'string',enum:[binding.candidateId]};
    props.verificationId={type:'string',enum:[binding.verificationId]};
   }
-  variants.push({type:'object',additionalProperties:false,required:[...actionKeys],properties:props});
+  if(kind==='delegate'&&binding.executorChoices?.length){
+   props.nextExecutor={type:'string',enum:['',...binding.executorChoices]};
+  }
+  variants.push({type:'object',additionalProperties:false,required:Object.keys(props),properties:props});
  };
  for(const kind of ['inspect','ask','stop'])add(kind,['return'],['']);
  add('delegate',['return'],['']);
@@ -39,6 +42,7 @@ export function unwrapDecisionOutput(raw:string):string {
  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||!parsed.action||typeof parsed.action!=='object'||Array.isArray(parsed.action))return raw;
  return JSON.stringify(Object.fromEntries([
   ...commonKeys.map(key=>[key,parsed[key]]),
+  ...('nextExecutor' in parsed.action?[['nextExecutor',parsed.action.nextExecutor]]:[]),
   ...actionKeys.map(key=>[key,parsed.action[key]]),
  ]));
 }

@@ -26,14 +26,15 @@ export async function execute(input:{work:string;dir:string;prompt:string;thread
   const failure={work:input.work,status:'BLOCKED',stopConfirmed:true,error:String(error),failure:{category:'TOOL_CONFIGURATION',necessaryCondition:'Restore native MCP inventory enumeration before starting a scoped role.'}};
   await fs.mkdir(input.dir,{recursive:true});await fs.writeFile(path.join(input.dir,'summary.json'),JSON.stringify(failure));return failure;
  }
- const prefix=[...toolOverrides,'--ask-for-approval','never',...(input.model?['-c','model='+JSON.stringify(input.model)]:[]),...(input.scoped?['--disable','shell_snapshot']:[]),...(input.scoped?['--disable','apps','--disable','plugins','--disable','remote_plugin','-c','agents.enabled=false']:[]),...(input.authStore?['-c','cli_auth_credentials_store="ephemeral"']:[])];
+ const prefix=[...toolOverrides,'--ask-for-approval','never',...(input.scoped?['--disable','shell_snapshot']:[]),...(input.scoped?['--disable','apps','--disable','plugins','--disable','remote_plugin','-c','agents.enabled=false']:[]),...(input.authStore?['-c','cli_auth_credentials_store="ephemeral"']:[])];
  const writeRoots=input.sandbox==='read-only'?(input.scratch?[input.scratch]:[]):[input.work];
  if(input.scoped)prepareIsolationRoots(writeRoots);
  const fsPolicy=scopedFilesystem({readRoots:[input.work,...input.readRoots??[]],writeRoots,executables:[process.execPath,codexPath]});
  const shellEnv='{'+Object.entries({...input.taskEnvironment,PATH:process.env.PATH??'/usr/bin:/bin',HOME:input.scratch??input.work,TMPDIR:input.scratch??input.work,LANG:'en_US.UTF-8'}).map(([key,value])=>JSON.stringify(key)+'='+JSON.stringify(value)).join(',')+'}';
  const policy=input.scoped?['-c','default_permissions="avenrail-role"','-c','permissions.avenrail-role.filesystem='+fsPolicy,'-c','shell_environment_policy.inherit="none"','-c','shell_environment_policy.set='+shellEnv,...(input.loopback||input.dependencyNetwork?['--enable','network_proxy','-c','permissions.avenrail-role.network.enabled=true','-c','permissions.avenrail-role.network.allow_local_binding=true','-c','permissions.avenrail-role.network.domains='+'{'+[...(input.loopback?['"localhost"="allow"','"127.0.0.1"="allow"','"::1"="allow"']:[]),...(input.dependencyNetwork?['"registry.npmjs.org"="allow"']:[])].join(',')+'}']:['-c','permissions.avenrail-role.network.enabled=false'])]:['--sandbox',input.sandbox??'workspace-write'];
  const extra=['--skip-git-repo-check',...(input.schema?['--output-schema',input.schema]:[])];
- const argv=input.threadId?[...prefix,...policy,'--cd',input.work,'exec','resume','--json','--skip-git-repo-check',input.threadId,'-']:[...prefix,'exec',...policy,'--json','--cd',input.work,...extra,'-'];
+ const modelArgs=input.model?['--model',input.model]:[];
+ const argv=input.threadId?[...prefix,...policy,'--cd',input.work,'exec','resume',...modelArgs,'--json','--skip-git-repo-check',input.threadId,'-']:[...prefix,'exec',...modelArgs,...policy,'--json','--cd',input.work,...extra,'-'];
  const publicArgv=argv.map(a=>a.startsWith('shell_environment_policy.set=')?'shell_environment_policy.set=<runtime environment>':a);
  const facts:any={argv:publicArgv,toolConfiguration:input.scoped?{disabledServers:toolOverrides.length/2,effectiveInventoryVerified:true}:undefined,executable:codexPath,work:input.work,start:new Date().toISOString(),threadId:input.threadId??null,node:process.version,status:'RUNNING',stopConfirmed:true,groupActive:false,authStore:input.authStore??'existing native configuration'};
  let owned:ReturnType<typeof monitorOwned>|undefined,out:Awaited<ReturnType<typeof fs.open>>|undefined,err:typeof out,clearDeadline:(()=>void)|undefined,fatalPoll:NodeJS.Timeout|undefined,fatalFailure:ReturnType<typeof classifyFailure>|undefined,error:unknown,aborted=false;
@@ -60,7 +61,11 @@ export async function execute(input:{work:string;dir:string;prompt:string;thread
  return await finish();
  async function finish(){
   let raw='',stderr='';try{raw=await fs.readFile(path.join(input.dir,'stdout.jsonl'),'utf8');}catch{}try{stderr=await fs.readFile(path.join(input.dir,'stderr.log'),'utf8');}catch{}
-  const parsed=parseEvents(raw);if(parsed.threadId)facts.threadId=parsed.threadId;facts.usage=parsed.usage??null;facts.malformed=parsed.malformed;facts.nativeDiagnostics=parsed.errors;facts.recoveredTransportDiagnostics=parsed.recoveredErrors;facts.end=new Date().toISOString();facts.error=error?String(error):undefined;
+  // Only an intact stream consisting exclusively of lifecycle/error events proves no tool ran.
+  const parsed=parseEvents(raw);
+  facts.noNativeAction=!parsed.malformed&&raw.endsWith('\n')&&parsed.errors.length>0&&
+    raw.trim().split('\n').every(line=>['thread.started','turn.started','turn.failed','error'].includes(JSON.parse(line).type));
+  if(parsed.threadId)facts.threadId=parsed.threadId;facts.usage=parsed.usage??null;facts.malformed=parsed.malformed;facts.nativeDiagnostics=parsed.errors;facts.recoveredTransportDiagnostics=parsed.recoveredErrors;facts.end=new Date().toISOString();facts.error=error?String(error):undefined;
   facts.status=!facts.stopConfirmed?'STOP_UNCONFIRMED':fatalFailure?'BLOCKED':Date.now()>=input.deadline?'DEADLINE':input.signal.aborted?'CANCELLED':error?'ERROR':facts.code!==0||!parsed.complete||parsed.malformed?'BLOCKED':'GENERATED';
   if(facts.status==='BLOCKED'){
    const diagnosed=classifyFailure(JSON.stringify(parsed.errors)+'\n'+stderr+'\n'+(facts.error??''));
