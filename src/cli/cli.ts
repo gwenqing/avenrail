@@ -38,8 +38,14 @@ function runRoot(id:string){if(!id||path.basename(id)!==id)throw Error('Invalid 
 async function candidateDir(id:string,candidateId:string){if(!candidateId)throw Error('Candidate ID required');const base=path.join(runRoot(id),'candidates');for(const name of await fs.readdir(base)){const dir=path.join(base,name);try{const m=JSON.parse(await fs.readFile(path.join(dir,'manifest.json'),'utf8'));if(m.candidateId===candidateId)return dir;}catch{}}throw Error('Candidate not found');}
 try {
 if(process.platform==='win32'&&['run','resume','doctor','verify','preview'].includes(command??''))throw Error('Native Windows execution is not supported by the POSIX process supervisor. Use WSL2 or the Linux container via scripts/avenrail-container.ps1.');
-if(command==='help'||command==='--help'||command==='-h'){console.log(JSON.stringify({commands:['version','doctor','run','resume','inspect','verify','preview'],execution:'CLI worker; no embedded management HTTP server',usage:'run --task FILE --data-dir DIR; resume RUN_ID --data-dir DIR; inspect RUN_ID --data-dir DIR'},null,2));}
+if(command==='help'||command==='--help'||command==='-h'){console.log(JSON.stringify({commands:['version','doctor','run','resume','inspect','verify','preview'],execution:'CLI worker; no embedded management HTTP server',usage:'run --task FILE --data-dir DIR; resume RUN_ID --data-dir DIR; inspect RUN_ID [--summary | --report FILE.html] --data-dir DIR; doctor --check-only [--executor codex|claude] [--data-dir DIR]'},null,2));}
 else if(command==='version'){console.log(JSON.stringify({productRoot,dataDir:data,source:'canonical',version:JSON.parse(await fs.readFile(path.join(productRoot,'package.json'),'utf8')).version}));}
+else if(command==='doctor' && args.includes('--check-only')){
+  const {checkEnvironment} = await import('./check-environment.js');
+  const report = await checkEnvironment(backendId(option('executor','codex')), data);
+  console.log(JSON.stringify(report,null,2));
+  process.exitCode = report.status === 'PASS' ? 0 : 3;
+}
 else if(command==='doctor'){if(args.includes('--executor')&&option('executor','codex')!=='codex')throw Error('doctor currently probes Codex isolation only; use tests/native/p1-native-smoke.ts for both backends');const r=await doctor(Number(option('max-seconds','300')));console.log(JSON.stringify(r,null,2));process.exitCode=r.status==='PASS'?0:r.status==='CANCELLED'?130:3;}
 else if(command==='run'&&!args.includes('--legacy-profile')){
   if(args.includes('--profile'))throw Error('Use --legacy-profile explicitly for old examples');
@@ -125,7 +131,33 @@ else if(command==='inspect'){
         r.observation='Task is stopped; recovery available.';
       }
     }
-    console.log(JSON.stringify(r,null,2));
+    if(args.includes('--report')){
+      if(args.includes('--summary')) throw Error('Choose --summary or --report');
+      const {exportAcceptanceReport} = await import('./acceptance-report.js');
+      console.log(JSON.stringify(await exportAcceptanceReport(root,r,option('report','')),null,2));
+    } else if(args.includes('--summary')){
+      const supervisor = supervision?.enabled ? supervision : null;
+      const verification = r.verification;
+      const current = verification && r.verificationId && verification.verificationId === r.verificationId
+        && r.candidateId && verification.candidateId === r.candidateId
+        && verification.contractDigest === r.acceptanceContract?.digest;
+      const lastAction = r.history?.at(-1);
+      const stoppedRequest = ['NEEDS_INPUT','STOPPED'].includes(actualStatus) && typeof lastAction?.result === 'string'
+        ? lastAction.result : null;
+      const reason = ['RUNNING','SUCCESS'].includes(actualStatus) ? null
+        : supervisor?.error || stoppedRequest || r.error || supervisor?.events?.at(-1)?.reason || null;
+      console.log(JSON.stringify({
+        runId: args[0], status: actualStatus, taskStatus: r.taskStatus ?? r.status,
+        phase: supervisor?.phase ?? r.activity?.phase ?? null,
+        candidateId: r.candidateId || null, reason,
+        crashRecoveryReady: supervisor?.status === 'RUNNING' ? null : r.crashRecoveryReady ?? null,
+        verification: current ? {id: r.verificationId, status: verification.status,
+          report: path.join(root,'verifications',r.verificationId,'report.json')} : null,
+        delivery: actualStatus === 'SUCCESS' ? r.delivery ?? null : null,
+      },null,2));
+    } else {
+      console.log(JSON.stringify(r,null,2));
+    }
   }
 }
 else if(command==='verify'){const root=runRoot(args[0]),r=JSON.parse(await fs.readFile(path.join(root,'run.json'),'utf8'));if(r.mode==='next')throw Error('Next verification is controller-managed; resume a confirmed stopped checkpoint to continue');if(r.groupActive||r.status==='RUNNING')throw Error('Writer not confirmed stopped');const output=path.join(root,'candidates',new Date().toISOString().replace(/[:.]/g,'-')),selected=option('candidate','');const input=selected?path.join(await candidateDir(args[0],selected),'source'):r.delivery?path.join(r.delivery,'source'):r.candidates?.length?path.join(r.candidates.at(-1).output,'source'):path.join(root,'source');const result=await verify(input,output,r.taskHash,undefined,r.profile);console.log(JSON.stringify({output,...result},null,2));process.exitCode=result.status==='SUCCESS'?0:result.status==='ERROR'?4:2;}

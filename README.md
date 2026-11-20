@@ -22,6 +22,8 @@ npm start -- version
 
 ```sh
 npm start -- run --task examples/sum.md --data-dir runtime-data/example
+# 查看当前阶段、验收结果及证据路径
+npm start -- inspect <运行编号> --summary --data-dir runtime-data/example
 # 使用相同数据目录恢复已有任务
 npm start -- resume <运行编号> --data-dir runtime-data/example
 ```
@@ -40,3 +42,15 @@ npm start -- resume <运行编号> --data-dir runtime-data/example
 详见 [架构](docs/architecture.md)、[开发与测试](docs/development.md)、[配置](docs/configuration.md)。目录迁移逐文件对应表在 `docs/decisions/layout-migration.json`。旧规划、备份、归档版本和独立任务产物已按要求删除。旧网页控制台已按要求停止，`pr-review-20261102/` 已删除。正式版本从本项目根目录启动。本机凭据文件不随发布打包。
 
 CLI 命令见 `npm start -- --help`。任务进度写 stderr，最终结果写 stdout（JSON）；状态可通过 `inspect` 查询。架构边界与容器适配缺口见 [执行端边界](docs/decisions/cli-worker-boundary.md)。
+
+### 环境快检和离线验收报告
+
+`doctor --check-only` 检查 Node、Git、Python、进程管理器、指定后端的版本及数据目录权限。结果中的 `untested` 列出仍需实测的能力。环境快检成功返回 0，发现缺项返回 3。原有 `doctor` 执行真实 Codex 探测，可能消耗模型额度。
+
+```sh
+node lib/cli/cli.js doctor --check-only --executor claude --data-dir runtime-data
+node lib/cli/cli.js inspect RUN_ID --summary --data-dir runtime-data
+node lib/cli/cli.js inspect RUN_ID --report acceptance.html --data-dir runtime-data
+```
+
+报告保存到指定的新 HTML 文件，可离线查看。每条需求列出当前覆盖结论，以及按候选和验收编号区分的检查记录。原始日志和截图保存在运行目录。执行中的任务也可导出当时的快照。历史任务缺少逐项证据时，报告显示可用范围。
