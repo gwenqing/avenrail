@@ -171,3 +171,14 @@ test('resumed controller sees actual runtime source transitions while prior erro
  const before=structuredClone(s),view=buildDecisionContext(s,{files:{}},'/facts',0);
  assert.deepEqual(view.continuity.runtimeVersions,s.productVersions.slice(-2));assert.ok(view.historicalIssues.some(issue=>issue.error==='Previous internal gate diagnostic'));assert.match(view.continuity.runtimeVersionPolicy,/does not prove a fix/);assert.deepEqual(s,before);
 });
+
+test('failed inline command keeps the product exception after a long source line in controller context',()=>{
+ const s=state();
+ const stderr='evalmachine.<anonymous>:29\n'+'x'.repeat(8000)+'\nReferenceError: setMap is not defined\n    at Object.mechanicChecks';
+ s.verification={...report(s),status:'FAIL',observations:[{status:'FAIL',stderr,stderrFile:'/records/err'}]};
+ const observation=buildDecisionContext(s,{files:{}},'/facts').verification!.observations[0];
+ assert.match(observation.stderr!,/^evalmachine/);
+ assert.match(observation.stderr!,/ReferenceError: setMap is not defined/);
+ assert.ok(observation.stderr!.length<=1600);
+ assert.equal(observation.stderrFile,'/records/err');
+});

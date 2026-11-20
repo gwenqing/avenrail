@@ -1,3 +1,6 @@
+import {writeModelOutput} from './model-output.js';
+import {modelLaunch} from './model-connection.js';
+import type {NativeRequest,NativeResult} from './types.js';
 import {resolveHostExecutable} from '../runtime/executables.js';
 import {armDeadline} from '../runtime/deadline-timer.js';
 import {disableExternalTools} from '../agents/native-tools.js';
@@ -10,7 +13,18 @@ import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {parseEvents,classifyFailure} from './events.js';
 export const codexPath=resolveHostExecutable('codex',process.env.AVENRAIL_CODEX_PATH);
-export async function execute(input:{work:string;dir:string;prompt:string;threadId?:string;model?:string;deadline:number;signal:AbortSignal;authStore?:'ephemeral';sandbox?:'read-only'|'workspace-write';schema?:string;dependencyNetwork?:boolean;taskEnvironment?:Record<string,string>;scoped?:boolean;loopback?:boolean;readRoots?:string[];scratch?:string}){
+export async function execute(input:NativeRequest){
+ let launch:ReturnType<typeof modelLaunch>|undefined;
+ if(input.connection){
+  try{launch=modelLaunch('codex',input.connection);}
+  catch(error){
+   const failure=classifyFailure(String(error));
+   if(failure.category==='AUTH')failure.necessaryCondition='Provide the configured model API key in the host environment.';
+   const denied:NativeResult={work:input.work,status:'BLOCKED',stopConfirmed:true,failure,error:String(error)};
+   await fs.mkdir(input.dir,{recursive:true});await fs.writeFile(path.join(input.dir,'summary.json'),JSON.stringify(denied));return denied;
+  }
+ }
+ let drain:Promise<unknown>|undefined;
  let toolOverrides:string[]=[];
  try{
   if(input.scoped){
@@ -33,7 +47,7 @@ export async function execute(input:{work:string;dir:string;prompt:string;thread
  const shellEnv='{'+Object.entries({...input.taskEnvironment,PATH:process.env.PATH??'/usr/bin:/bin',HOME:input.scratch??input.work,TMPDIR:input.scratch??input.work,LANG:'en_US.UTF-8'}).map(([key,value])=>JSON.stringify(key)+'='+JSON.stringify(value)).join(',')+'}';
  const policy=input.scoped?['-c','default_permissions="avenrail-role"','-c','permissions.avenrail-role.filesystem='+fsPolicy,'-c','shell_environment_policy.inherit="none"','-c','shell_environment_policy.set='+shellEnv,...(input.loopback||input.dependencyNetwork?['--enable','network_proxy','-c','permissions.avenrail-role.network.enabled=true','-c','permissions.avenrail-role.network.allow_local_binding=true','-c','permissions.avenrail-role.network.domains='+'{'+[...(input.loopback?['"localhost"="allow"','"127.0.0.1"="allow"','"::1"="allow"']:[]),...(input.dependencyNetwork?['"registry.npmjs.org"="allow"']:[])].join(',')+'}']:['-c','permissions.avenrail-role.network.enabled=false'])]:['--sandbox',input.sandbox??'workspace-write'];
  const extra=['--skip-git-repo-check',...(input.schema?['--output-schema',input.schema]:[])];
- const modelArgs=input.model?['--model',input.model]:[];
+ const modelArgs=[...launch?.args??[],...input.model?['--model',input.model]:[]];
  const argv=input.threadId?[...prefix,...policy,'--cd',input.work,'exec','resume',...modelArgs,'--json','--skip-git-repo-check',input.threadId,'-']:[...prefix,'exec',...modelArgs,...policy,'--json','--cd',input.work,...extra,'-'];
  const publicArgv=argv.map(a=>a.startsWith('shell_environment_policy.set=')?'shell_environment_policy.set=<runtime environment>':a);
  const facts:any={argv:publicArgv,toolConfiguration:input.scoped?{disabledServers:toolOverrides.length/2,effectiveInventoryVerified:true}:undefined,executable:codexPath,work:input.work,start:new Date().toISOString(),threadId:input.threadId??null,node:process.version,status:'RUNNING',stopConfirmed:true,groupActive:false,authStore:input.authStore??'existing native configuration'};
@@ -46,7 +60,9 @@ export async function execute(input:{work:string;dir:string;prompt:string;thread
   await fs.writeFile(path.join(input.dir,'intent.json'),JSON.stringify(facts,null,2));
   if(input.signal.aborted||Date.now()>=input.deadline){aborted=true;return await finish();}
   out=await fs.open(path.join(input.dir,'stdout.jsonl'),'wx');err=await fs.open(path.join(input.dir,'stderr.log'),'wx');
-  const child=spawnSupervised(codexPath,argv,{cwd:input.work,shell:false,detached:true,stdio:['pipe',out.fd,err.fd]});owned=monitorOwned(child);child.stdin!.on('error',e=>{facts.stdinError=String(e);});facts.pid=child.pid;facts.stopConfirmed=false;
+  const child=spawnSupervised(codexPath,argv,{cwd:input.work,env:launch?.env,shell:false,detached:true,stdio:['pipe',launch?'pipe':out.fd,launch?'pipe':err.fd]});owned=monitorOwned(child);
+  if(launch)drain=Promise.all([writeModelOutput(child.stdout!,out,launch.key),writeModelOutput(child.stderr!,err,launch.key)].map(stream=>stream.catch(e=>{error??=e;stop();})));
+  child.stdin!.on('error',e=>{facts.stdinError=String(e);});facts.pid=child.pid;facts.stopConfirmed=false;
   fatalPoll=setInterval(()=>{if(aborted)return;void fs.readFile(path.join(input.dir,'stderr.log'),'utf8').then(raw=>{if(!aborted&&!input.signal.aborted&&Date.now()<input.deadline&&/401 Unauthorized|Missing bearer|insufficient_quota|quota[^\n]*exceeded|usage limit[^\n]*reached/i.test(raw)){fatalFailure=classifyFailure(raw);stop();}}).catch(()=>{});},200);
   input.signal.addEventListener('abort',stop,{once:true});clearDeadline=armDeadline(input.deadline,stop);if(input.signal.aborted)stop();
   // Monitoring exists before any post-spawn persistence can fail.
@@ -56,6 +72,7 @@ export async function execute(input:{work:string;dir:string;prompt:string;thread
  }catch(e){error=e;}finally{
   clearDeadline?.();if(fatalPoll)clearInterval(fatalPoll);input.signal.removeEventListener('abort',stop);
   if(owned){try{const evidence=await owned.stop();facts.stopConfirmed=evidence.confirmed;facts.groupActive=evidence.groupActive;facts.closeObserved=evidence.closed;facts.code=evidence.exit.code;facts.signal=evidence.exit.signal;facts.cleanupMs='cleanupMs'in evidence?evidence.cleanupMs:0;if(evidence.spawnError)error??=new Error(evidence.spawnError);}catch(e){facts.stopConfirmed=false;facts.groupActive=true;facts.cleanupError=String(e);}}
+  await drain;
   for(const handle of [out,err])if(handle)await handle.close().catch(e=>{error??=e;});
  }
  return await finish();

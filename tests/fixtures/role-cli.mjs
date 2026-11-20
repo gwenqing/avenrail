@@ -9,7 +9,7 @@ const context=vm.createContext({process:processStub,console:{log:s=>messages.pus
 const modules=new Map();
 const unexpected=()=>{throw Error('Unexpected fixture operation');};
 const values={
- './crash-recovery.js':{crashRecoveryReady:unexpected},
+ './crash-recovery.js':{crashRecoveryReady:unexpected,inspectSupervisorSession:unexpected},
  './next.js':{productRoot:'/fixture/product',runNext:async input=>{captures.push(input);return {status:'SUCCESS'};}},
  './supervisor.js':{runSupervised:async input=>{captures.push({...input,supervised:true});return {status:'SUCCESS'};}},
  './preview-next.js':{previewNext:unexpected},'./doctor.js':{doctor:unexpected},'node:child_process':{spawnSync:unexpected},

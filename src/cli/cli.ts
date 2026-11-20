@@ -1,4 +1,4 @@
-import {crashRecoveryReady} from '../orchestration/crash-recovery.js';
+import {crashRecoveryReady,inspectSupervisorSession} from '../orchestration/crash-recovery.js';
 import {parseRoleSeconds} from '../agents/role-limits.js';
 import {backendId,modelId} from '../backends/types.js';
 import {previewNext} from './preview-next.js';
@@ -14,11 +14,15 @@ import {verify,serve,validateDelivery} from '../verification/web.js';
 const args=process.argv.slice(2),command=args.shift();const data=path.resolve(option('data-dir',path.join(productRoot,'runtime-data')));
 function option(name:string,fallback:string){const i=args.indexOf('--'+name);return i<0?fallback:args[i+1]??fallback;}
 async function runPreferences() {
+  if(args.some(arg=>arg==='--api-key'||arg.startsWith('--api-key=')))throw Error('Use --api-key-env with an environment variable name');
+  const customApi=args.includes('--api-base-url')||args.includes('--api-key-env');
+  if(customApi&&(!args.includes('--api-base-url')||!args.includes('--api-key-env')))throw Error('Supply both --api-base-url and --api-key-env');
   const unlimited = args.includes('--unlimited');
   const models = args.flatMap((arg, i) => arg === '--model' ? [args[i + 1]] : []);
   if (models.length > 1) throw Error('Duplicate --model');
   if (unlimited && args.includes('--max-seconds')) throw Error('Choose --unlimited or --max-seconds');
   return {
+    connection:customApi?{provider:'custom',baseUrl:option('api-base-url',''),apiKeyEnv:option('api-key-env','')}:undefined,
     rolePolicy:args.includes('--role-policy')?JSON.parse(await fs.readFile(option('role-policy',''),'utf8')):undefined,
     unlimited,
     model: models.length ? (models[0] === 'default' ? null : modelId(models[0])) : undefined,
@@ -39,7 +43,7 @@ function runRoot(id:string){if(!id||path.basename(id)!==id)throw Error('Invalid 
 async function candidateDir(id:string,candidateId:string){if(!candidateId)throw Error('Candidate ID required');const base=path.join(runRoot(id),'candidates');for(const name of await fs.readdir(base)){const dir=path.join(base,name);try{const m=JSON.parse(await fs.readFile(path.join(dir,'manifest.json'),'utf8'));if(m.candidateId===candidateId)return dir;}catch{}}throw Error('Candidate not found');}
 try {
 if(process.platform==='win32'&&['run','resume','doctor','verify','preview'].includes(command??''))throw Error('Native Windows execution is not supported by the POSIX process supervisor. Use WSL2 or the Linux container via scripts/avenrail-container.ps1.');
-if(command==='help'||command==='--help'||command==='-h'){console.log(JSON.stringify({commands:['version','doctor','run','resume','inspect','verify','preview'],execution:'CLI worker; no embedded management HTTP server',deliveryCommands:['replay'],replayUsage:'replay DELIVERY --list | --check ID --out DIR | --all --out DIR',usage:'run --task FILE --data-dir DIR [--role-policy FILE]; resume RUN_ID --data-dir DIR; inspect RUN_ID [--summary | --report FILE.html] --data-dir DIR; doctor --check-only [--executor codex|claude] [--data-dir DIR]'},null,2));}
+if(command==='help'||command==='--help'||command==='-h'){console.log(JSON.stringify({commands:['version','doctor','run','resume','inspect','verify','preview'],diagnosticCommands:['observe'],observeUsage:'observe RUN_ID --observation-file FILE --data-dir DIR',execution:'CLI worker; no embedded management HTTP server',deliveryCommands:['replay'],replayUsage:'replay DELIVERY --list | --check ID --out DIR | --all --out DIR',usage:'run --task FILE --data-dir DIR [--role-policy FILE | --api-base-url URL --api-key-env NAME]; resume RUN_ID --data-dir DIR; inspect RUN_ID [--summary | --report FILE.html] --data-dir DIR; doctor --check-only [--executor codex|claude] [--data-dir DIR]'},null,2));}
 else if(command==='replay'){
   const {replay}=await import('./replay.js');
   const result=await replay(args);
@@ -107,6 +111,15 @@ else if(command==='resume'){
   } else console.log(JSON.stringify(result,null,2));
   process.exitCode=result.status==='SUCCESS'?0:3;
 }
+else if(command==='observe'){
+  const root=runRoot(args[0]);
+  const state=JSON.parse(await fs.readFile(path.join(root,'run.json'),'utf8'));
+  const file=option('observation-file','');
+  if(state.id!==args[0]||!file||state.status==='SUCCESS')throw Error('observe requires an unfinished run and --observation-file FILE');
+  const {recordOperatorObservation}=await import('../state/operator-observations.js');
+  const note=await recordOperatorObservation({revision:state.revision},root,file,true);
+  console.log(JSON.stringify({runId:state.id,status:'QUEUED',sha256:note.sha256,rawRef:note.rawRef}));
+}
 else if(command==='inspect'){
   const root=runRoot(args[0]);
   let r:any;
@@ -124,7 +137,9 @@ else if(command==='inspect'){
     const supervision=await fs.readFile(path.join(root,'supervision.json'),'utf8').then(JSON.parse).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
 
     // Determine actual status: supervisor status takes precedence if enabled
-    const actualStatus = supervision?.enabled ? supervision.status : r.status;
+    const leaseStatus = supervision?.enabled && supervision.status==='RUNNING'
+      ? await inspectSupervisorSession(data,supervision) : null;
+    const actualStatus = leaseStatus ?? (supervision?.enabled ? supervision.status : r.status);
 
     // Assign to response
     if(supervision?.enabled){
@@ -134,7 +149,13 @@ else if(command==='inspect'){
     }
 
     // Set crashRecoveryReady and observation based on actual status
-    if(actualStatus === 'RUNNING' && supervision?.enabled) {
+    if(leaseStatus){
+      r.crashRecoveryReady=leaseStatus==='INTERRUPTED' && await crashRecoveryReady(r,root);
+      r.observation=leaseStatus==='INTERRUPTED'
+        ? 'Supervisor stopped before finalizing the run. Resume verifies worker cleanup before continuing.'
+        : 'Supervisor cleanup is not confirmed. Check the process ownership record.';
+      r.activity={...r.activity,phase:leaseStatus==='INTERRUPTED'?'interrupted':'stop-unconfirmed'};
+    } else if(actualStatus === 'RUNNING' && supervision?.enabled) {
       // Active supervision: cannot determine recovery status
       r.observation='Supervised task is actively running; inspect cannot determine recovery status during execution.';
     } else if(actualStatus === 'RUNNING' && !supervision?.enabled) {
@@ -161,13 +182,13 @@ else if(command==='inspect'){
       const lastAction = r.history?.at(-1);
       const stoppedRequest = ['NEEDS_INPUT','STOPPED'].includes(actualStatus) && typeof lastAction?.result === 'string'
         ? lastAction.result : null;
-      const reason = ['RUNNING','SUCCESS'].includes(actualStatus) ? null
+      const reason = leaseStatus ? r.observation : ['RUNNING','SUCCESS'].includes(actualStatus) ? null
         : supervisor?.error || stoppedRequest || r.error || supervisor?.events?.at(-1)?.reason || null;
       console.log(JSON.stringify({
         runId: args[0], status: actualStatus, taskStatus: r.taskStatus ?? r.status,
-        phase: supervisor?.phase ?? r.activity?.phase ?? null,
+        phase: leaseStatus ? r.activity.phase : supervisor?.phase ?? r.activity?.phase ?? null,
         candidateId: r.candidateId || null, reason,
-        crashRecoveryReady: supervisor?.status === 'RUNNING' ? null : r.crashRecoveryReady ?? null,
+        crashRecoveryReady: actualStatus === 'RUNNING' && supervisor ? null : r.crashRecoveryReady ?? null,
         verification: current ? {id: r.verificationId, status: verification.status,
           report: path.join(root,'verifications',r.verificationId,'report.json')} : null,
         delivery: actualStatus === 'SUCCESS' ? r.delivery ?? null : null,

@@ -1,4 +1,4 @@
-import {candidateReview,rememberRejection} from '../agents/role-router.js';
+import {recordWriter,candidateReview,rememberRejection} from '../agents/role-router.js';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -6,10 +6,26 @@ import {atomic} from './run.js';
 import {restoreWorkspace,saveCheckpoint} from '../state/checkpoint.js';
 import {copySnapshot,digest,fileManifest} from '../workspace/project.js';
 
+function confirmedStopped(proof:any){
+ return proof?.status==='STOPPED' && Array.isArray(proof.resources) && proof.resources.every((r:any)=>r?.stopConfirmed===true);
+}
+
+export async function inspectSupervisorSession(data:string,supervision:any){
+ const directory=supervision.ownerSession;
+ if(!directory)return null; // Older supervision records did not identify the lease.
+ const uuid=/^[a-f0-9-]{36}$/;
+ if(typeof directory!=='string'||!uuid.test(supervision.id)||!uuid.test(path.basename(directory))||
+    path.dirname(directory)!==path.join(data,'supervisor-locks','runs',supervision.id,'process-sessions'))return 'STOP_UNCONFIRMED';
+ const proof=await fs.readFile(path.join(directory,'session.json'),'utf8').then(JSON.parse).catch(()=>null);
+ if(proof?.token!==path.basename(directory))return 'STOP_UNCONFIRMED';
+ if(confirmedStopped(proof))return 'INTERRUPTED';
+ return proof.status==='RUNNING'?null:'STOP_UNCONFIRMED';
+}
+
 export async function crashRecoveryReady(state:any,root:string){
  if(!state.processSession||path.dirname(state.processSession)!==path.join(root,'process-sessions'))return false;
  const proof=await fs.readFile(path.join(state.processSession,'session.json'),'utf8').then(JSON.parse).catch(()=>null);
- return Boolean(proof?.status==='STOPPED'&&Array.isArray(proof.resources)&&proof.resources.every((r:any)=>r.stopConfirmed===true));
+ return confirmedStopped(proof);
 }
 
 /** Called only after acquiring the OS lock and stopping the prior owned processes. */
@@ -39,7 +55,7 @@ export async function recoverInterruptedRun(state:any,root:string){
      (original.status==='GENERATED'||!original.status&&state.activeRoute?.id===route.id)){
      (state.unsettledReviews??=[]).push(route);
   }
-  if(route.id&&state.routing&&route.callKind==='executor'&&!state.routing.writers.includes(route.backend))state.routing.writers.push(route.backend);
+  if(route.id&&state.routing&&route.callKind==='executor')recordWriter(state.routing,route);
   state.calls.push({...intent,...original,...route.id?{route}:{},dir,role:entry.name.replace(/^\d+-/,''),status:'INTERRUPTED',originalStatus:original.status,stopConfirmed:true,crashRecovery:event.cleanupProof});
  }
  if(state.routing)for(const review of state.unsettledReviews??[]){

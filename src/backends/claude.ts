@@ -1,3 +1,5 @@
+import {writeModelOutput} from './model-output.js';
+import {modelLaunch} from './model-connection.js';
 import {armDeadline} from '../runtime/deadline-timer.js';
 import {promises as fs} from 'node:fs';
 import {spawn,spawnSync} from 'node:child_process';
@@ -33,6 +35,7 @@ export function claudeArguments(input:{configFile:string;settingsFile:string;sch
 export async function executeClaude(input:NativeRequest, dependencies:{executable?:string;createRunner?:BrokerRunner}={}):Promise<NativeResult> {
   const executable=dependencies.executable??claudePath;
   const facts:NativeResult={backend:'claude',status:'RUNNING',work:input.work,stopConfirmed:true,configuredModel:input.model??'native default',start:new Date().toISOString()};
+  let drain:Promise<unknown>|undefined;
   let broker:Awaited<ReturnType<typeof openToolBroker>>|undefined,owned:ReturnType<typeof monitorOwned>|undefined;
   let stdout:Awaited<ReturnType<typeof fs.open>>|undefined,stderr:typeof stdout;
   let clearDeadline:(()=>void)|undefined,outputPoll:NodeJS.Timeout|undefined,error:unknown;
@@ -40,6 +43,7 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
   const stop=()=>{local.abort();if(owned)void owned.stop().catch(e=>{error??=e;});};
   const configFile=path.join(input.dir,'mcp-private.json'),settingsFile=path.join(input.dir,'claude-settings.json');
   try {
+    const launch=input.connection?modelLaunch('claude',input.connection):undefined;
     if(input.scoped!==true || !['read-only','workspace-write'].includes(input.sandbox??''))throw Error('Claude backend requires explicit scoped execution');
     input.signal.throwIfAborted();if(Date.now()>=input.deadline)throw Error('Role deadline reached');
     await fs.mkdir(input.dir,{recursive:true});await fs.writeFile(path.join(input.dir,'input.md'),input.prompt);
@@ -74,8 +78,10 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
     await fs.writeFile(path.join(input.dir,'intent.json'),JSON.stringify(facts,null,2));
     stdout=await fs.open(path.join(input.dir,'stdout.jsonl'),'wx');stderr=await fs.open(path.join(input.dir,'stderr.log'),'wx');
     input.signal.throwIfAborted();if(Date.now()>=input.deadline)throw Error('Role deadline reached');
-    const child=spawnSupervised(executable,argv,{cwd:input.work,shell:false,detached:true,stdio:['pipe',stdout.fd,stderr.fd]});
-    owned=monitorOwned(child);facts.pid=child.pid;facts.stopConfirmed=false;
+    const child=spawnSupervised(executable,argv,{cwd:input.work,env:launch?.env,shell:false,detached:true,stdio:['pipe',launch?'pipe':stdout.fd,launch?'pipe':stderr.fd]});
+    owned=monitorOwned(child);
+    if(launch)drain=Promise.all([writeModelOutput(child.stdout!,stdout,launch.key),writeModelOutput(child.stderr!,stderr,launch.key)].map(stream=>stream.catch(e=>{error??=e;stop();})));
+    facts.pid=child.pid;facts.stopConfirmed=false;
     child.stdin!.on('error',e=>{facts.stdinError=String(e);});
     input.signal.addEventListener('abort',stop,{once:true});clearDeadline=armDeadline(input.deadline,stop);
     outputPoll=setInterval(()=>{void Promise.all(['stdout.jsonl','stderr.log'].map(f=>fs.stat(path.join(input.dir,f))))
@@ -88,6 +94,7 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
     clearDeadline?.();if(outputPoll)clearInterval(outputPoll);input.signal.removeEventListener('abort',stop);
     if(owned){try{const e=await owned.stop();facts.stopConfirmed=e.confirmed;facts.code=e.exit.code;facts.signal=e.exit.signal;facts.cleanupMs=e.cleanupMs;if(e.spawnError)error??=Error(e.spawnError);}catch(e){facts.stopConfirmed=false;error??=e;}}
     if(broker){try{const cleanup=await broker.close();facts.tools=cleanup;facts.stopConfirmed=facts.stopConfirmed&&cleanup.confirmed;if(!cleanup.healthy)error??=Error('Tool broker failed');if(cleanup.cancelled)error??=Error('Tool session cancelled before completion');}catch(e){facts.stopConfirmed=false;error??=e;}}
+    await drain;
     for(const handle of [stdout,stderr])if(handle)await handle.close().catch(e=>{error??=e;});
     // Ephemeral broker credentials are never part of a durable report or delivery.
     await fs.rm(configFile,{force:true}).catch(e=>{error??=e;});
@@ -103,7 +110,8 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
     error?'BLOCKED':facts.code!==0||!parsed.complete?'BLOCKED':'GENERATED';
   if(facts.status==='BLOCKED'){
     facts.failure=classifyFailure(String(error??'')+'\n'+diagnostic+'\n'+JSON.stringify(parsed.errors));
-    if((facts.failure as any).category==='AUTH')facts.failure={category:'AUTH',necessaryCondition:'Restore valid native Claude CLI authentication; credentials are not changed by Avenrail.'};
+    if((facts.failure as any).category==='AUTH')facts.failure={category:'AUTH',necessaryCondition:input.connection?
+      'Check the configured model API key and endpoint.':'Restore valid native Claude CLI authentication; credentials are not changed by Avenrail.'};
   }
   try{await fs.writeFile(path.join(input.dir,'summary.json'),JSON.stringify(facts,null,2));}catch(e){facts.persistenceError=String(e);if(facts.status==='GENERATED')facts.status='ERROR';}
   return facts;

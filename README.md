@@ -24,12 +24,40 @@ npm start -- version
 npm start -- run --task examples/sum.md --data-dir runtime-data/example
 # 查看当前阶段、验收结果及证据路径
 npm start -- inspect <运行编号> --summary --data-dir runtime-data/example
+# 将现场复现结果排入任务队列，供 Controller 在决策边界读取。验收仍由 CLI 独立执行
+npm start -- observe <运行编号> --observation-file diagnosis.txt --data-dir runtime-data/example
 # 使用相同数据目录恢复已有任务
 npm start -- resume <运行编号> --data-dir runtime-data/example
 ```
 
 
 开发入口：`npm run dev -- version`。运行记录、日志和交付物写入 `runtime-data/`，不属于源码。不要让两个运行器同时接管同一任务，也不要将旧运行记录直接切换到新目录。
+
+## Agent 接口
+
+CLI 使用 Agent Client Protocol v1 调用 Codex 和 Claude。Controller、Executor、Verifier、Reviewer 和 Supervisor 共用同一个 ACP 客户端。每次角色调用先协商协议版本、创建会话，再通过 `session/prompt` 提交任务，从 `session/update` 收集输出。调用目录中的 `acp.json` 可核对协议版本、会话、结束原因和进程停止状态。
+
+内置适配器通过官方 TypeScript SDK 在 Worker 进程内连接。模型认证、结构化输出约束、文件权限、额度和子进程清理仍由原生执行器负责。每次调用使用独立 ACP 会话，获准续接的实施任务继续使用原有提供方的原生会话。开发其他绑定时，`AcpRoleBinding.open` 可提供 SDK 的 `AgentApp` 或 ACP 消息流，并通过 `stop` 返回宿主核实的停止回执。
+
+### 指定模型 API 和密钥
+
+单后端任务可以直接指定 API 地址和**密钥所在的环境变量名**。先在启动 CLI 的宿主环境或密钥管理器中设置相应变量。Codex 使用 Responses 兼容接口，地址通常以 `/v1` 结尾；Claude 使用 Anthropic Messages 兼容接口，地址通常是网关根路径。
+
+```sh
+npm start -- run --task examples/sum.md --executor codex --model MODEL_ID --api-base-url https://responses.example.com/v1 --api-key-env TEAM_CODEX_KEY
+npm start -- run --task examples/sum.md --executor claude --model MODEL_ID --api-base-url https://messages.example.com --api-key-env TEAM_CLAUDE_KEY
+```
+
+多角色任务在 `--role-policy` 文件顶层添加 `connections`，再在任一角色的后端绑定中引用连接名。例如，以下片段可以加入现有策略：
+
+```json
+"connections": {
+  "team-codex": {"provider":"openai","baseUrl":"https://responses.example.com/v1","apiKeyEnv":"TEAM_CODEX_KEY"},
+  "team-claude": {"provider":"anthropic","baseUrl":"https://messages.example.com","apiKeyEnv":"TEAM_CLAUDE_KEY"}
+}
+```
+
+将 `roles.executor` 配为 `[{"backend":"codex","connection":"team-codex","model":"MODEL_ID"}]`，将 `roles.reviewer` 配为 `[{"backend":"claude","connection":"team-claude","model":"MODEL_ID"}]`。Supervisor 及其诊断、修复、复核也支持相同字段。独立复核依据绑定的 Agent 和维护者声明的实际模型提供方校验；经过同一上游的连接应填写相同的 `provider`。任务恢复沿用创建时的地址和变量名，每次调用重新从环境获取密钥，支持密钥轮换。`--env-file` 用于任务自身所需的环境变量，模型密钥单独提供。
 
 ## 角色路由与复核
 

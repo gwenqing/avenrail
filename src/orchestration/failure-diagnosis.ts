@@ -1,3 +1,9 @@
+/** Node can print an entire generated source line before the exception and stack. */
+export function diagnosticExcerpt(stderr:unknown){
+ if(typeof stderr!=='string'||stderr.length<=1600)return typeof stderr==='string'?stderr:undefined;
+ return stderr.slice(0,320)+'\n[excerpt; see raw evidence]\n'+stderr.slice(-1200);
+}
+
 /** Diagnostic routing is advisory. It never changes status, waives a failure, or proves a product defect. */
 export function failureDiagnosis(o:any){
  if(o.status==='PASS')return null;

@@ -16,9 +16,10 @@ export const canonicalRuntime=path.resolve(path.dirname(fileURLToPath(import.met
 type SupervisorSwitch={id:string;kind:string;from:ReturnType<typeof routeBinding>;to:ReturnType<typeof routeBinding>;category:string;receipt:string};
 type RoutingContext={pending:{pendingSupervisorSwitch?:SupervisorSwitch};router:ReturnType<typeof newRouter>;state:any;root:string;save:()=>Promise<void>};
 export type SupervisorAgentInput={
+    connection?:import('../backends/model-connection.js').ModelConnection;
     directory:string;work:string;readRoots:string[];prompt:string;schema:object;
     model?:string|null;backend:BackendId;deadline:number;signal:AbortSignal;write?:boolean;
-    routing?:RoutingContext;callKind?:string;repairWriter?:BackendId;
+    routing?:RoutingContext;callKind?:string;repairWriter?:BackendId;repairProvider?:string;
     stallMs?:number;maxMs?:number;
 };
 export async function supervisorAgent(input:SupervisorAgentInput) {
@@ -31,7 +32,7 @@ export async function supervisorAgent(input:SupervisorAgentInput) {
         delete ctx.pending.pendingSupervisorSwitch;await ctx.save();
     }
     await settlePendingSwitch();
-    let route=ctx?routeBinding(ctx.router,kind,{environment:Boolean(ctx.state.environment?.names?.length),repairWriter:input.repairWriter}):undefined;
+    let route=ctx?routeBinding(ctx.router,kind,{environment:Boolean(ctx.state.environment?.names?.length),repairWriter:input.repairWriter,repairProvider:input.repairProvider}):undefined;
     // Each configured binding is tried at most once. Legacy read-only calls retain their retry.
     for(let attempt=1;attempt<=2;attempt++){
         input.signal.throwIfAborted();
@@ -44,19 +45,19 @@ export async function supervisorAgent(input:SupervisorAgentInput) {
             await ctx.save();
         }
         const prepared=await prepareRoleCall({role:'supervisor', directory:dir, work:input.work,
-            prompt:input.prompt, maxBudgetUsd:route?.maxBudgetUsd, outputSchema:input.schema, model:route?route.model:input.model??undefined,
+            prompt:input.prompt, connection:route?.connection?ctx?.router.policy.connections?.[route.connection]:input.connection,maxBudgetUsd:route?.maxBudgetUsd, outputSchema:input.schema, model:route?route.model:input.model??undefined,
             deadline:input.deadline, signal:input.signal, readRoots:input.readRoots,
             sandbox:input.write?'workspace-write':'read-only'});
         const {result,reason,receipt}=await watchSupervisorCall(prepared.request,timing=>prepared.execute(backend,timing),
             {stallMs:input.stallMs??900000,maxMs:input.maxMs??2700000});
         const category=(result.failure as {category?:string}|undefined)?.category;
         if(identity&&result.backend!==identity.backend)throw Error('Supervisor backend identity mismatch');
-        attempts.push({route:identity,attempt,directory:dir,status:result.status,reportedCostUsd:result.reportedCostUsd,usage:result.usage,category,reason,receipt,stopConfirmed:result.stopConfirmed});
+        attempts.push({route:identity,transport:result.transport,acp:result.acp,attempt,directory:dir,status:result.status,reportedCostUsd:result.reportedCostUsd,usage:result.usage,category,reason,receipt,stopConfirmed:result.stopConfirmed});
         await atomic(path.join(input.directory,'attempts.json'),attempts);
         if(!reason&&result.status==='GENERATED')return JSON.parse(await readRoleOutput(prepared,result.outputMessage));
         if(ctx&&route){
             if(reason||!['BLOCKED','ERROR'].includes(result.status)||!serviceFault(category)||!result.stopConfirmed||before&&(!writerDidNotAct(result)||!sameFiles(before,await fileManifest(input.work))))throw Error('Supervisor route stopped: '+(reason??category??result.status));
-            const next=routeBinding(ctx.router,kind,{position:route.index+1,environment:Boolean(ctx.state.environment?.names?.length),repairWriter:input.repairWriter});
+            const next=routeBinding(ctx.router,kind,{position:route.index+1,environment:Boolean(ctx.state.environment?.names?.length),repairWriter:input.repairWriter,repairProvider:input.repairProvider});
             ctx.pending.pendingSupervisorSwitch={id:identity!.id,kind,from:route,to:next,category:category!,receipt};
             await ctx.save();await settlePendingSwitch();route=next;continue;
         }
@@ -90,6 +91,7 @@ export async function runtimeDependencies(runtime:string,expected?:string) {
 }
 
 export async function repairSupervisorRuntime(input:{
+    connection?:SupervisorAgentInput['connection'];
     routing?:RoutingContext;source:string;directory:string;runRoot?:string;diagnosis:string;model?:string|null;
     backend:BackendId;deadline:number;signal:AbortSignal;additionalReadRoots?:string[];stallMs?:number;maxMs?:number;
 }) {
@@ -99,7 +101,7 @@ export async function repairSupervisorRuntime(input:{
     const before=await fileManifest(runtime);
     const roots=[...input.routing?[path.join(input.source,'src'),path.join(input.source,'tests')]:[input.source],...input.runRoot?[input.runRoot]:[],...input.additionalReadRoots??[]];
     const result=await supervisorAgent({directory:path.join(input.directory,'repair'),routing:input.routing,callKind:'supervisor-repair',work:runtime,readRoots:roots,
-        model:input.model,backend:input.backend,deadline:input.deadline,signal:input.signal,write:true,stallMs:input.stallMs,maxMs:input.maxMs,
+        connection:input.connection,model:input.model,backend:input.backend,deadline:input.deadline,signal:input.signal,write:true,stallMs:input.stallMs,maxMs:input.maxMs,
         schema:{type:'object',additionalProperties:false,required:['summary','evidencePaths'],
             properties:{summary:{type:'string'},evidencePaths:{type:'array',items:{type:'string'}}}},
         prompt:`Repair the Avenrail runtime defect supported by these observations: ${input.diagnosis}.
@@ -116,9 +118,9 @@ Return the repair summary in Simplified Chinese and exact source paths supportin
     const changed=runtimeRepairChanges(before,after);
     const repairCall=input.routing?(JSON.parse(await fs.readFile(path.join(input.directory,'repair','attempts.json'),'utf8')).at(-1)).route:undefined;
     const review=await supervisorAgent({directory:path.join(input.directory,'review'),routing:input.routing,callKind:'supervisor-review',
-        repairWriter:repairCall?.backend,
+        repairWriter:repairCall?.backend,repairProvider:repairCall?.provider,
         work:path.join(input.directory,'review-work'),readRoots:[...roots,runtime],
-        model:input.model,backend:input.backend,deadline:input.deadline,signal:input.signal,stallMs:input.stallMs,maxMs:input.maxMs,
+        connection:input.connection,model:input.model,backend:input.backend,deadline:input.deadline,signal:input.signal,stallMs:input.stallMs,maxMs:input.maxMs,
         schema:{type:'object',additionalProperties:false,required:['approved','reason'],
             properties:{approved:{type:'boolean'},reason:{type:'string'}}},
         prompt:`Independently review this isolated Avenrail runtime repair before platform tests execute it.

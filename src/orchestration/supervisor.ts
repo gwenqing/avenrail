@@ -1,3 +1,4 @@
+import {runConnection} from '../backends/model-connection.js';
 import {verifyReviewReceipt,newRouter,parseRolePolicy} from '../agents/role-router.js';
 import {readDeliveryReport} from '../delivery/review-bundle.js';
 import {deferredDeliveryFailures} from '../delivery/delivery.js';
@@ -77,6 +78,8 @@ async function supervise(input:SupervisedInput,options:Options,data:string,root:
         ownerSession,runId:input.resumeId??prior?.runId??'next-'+new Date().toISOString().replace(/[:.]/g,'-'),
         runtime:input.useInstalledRuntime?canonicalRuntime:prior?.runtime??path.resolve(options.runtimeRoot??canonicalRuntime)});
     const policy=input.rolePolicy===undefined?savedRun?.routing?.policy??prior?.routing?.policy:parseRolePolicy(input.rolePolicy);
+    const connection=runConnection(input.connection,savedRun??prior??undefined,policy);
+    record.connection=connection;
     if(policy){
         const configured=newRouter(parseRolePolicy(policy));
         if((savedRun&&savedRun.routing?.digest!==configured.digest)||(prior?.routing&&prior.routing.digest!==configured.digest))throw Error('Role policy is fixed on resume');
@@ -85,7 +88,7 @@ async function supervise(input:SupervisedInput,options:Options,data:string,root:
     }
     preserveSupervisorScope(record,savedRun??{originalRequest:input.prompt});
     let state:any=savedRun;
-    let next:RunNextInput={...input,dataDir:data,runId:input.resumeId?undefined:record.runId};
+    let next:RunNextInput={...input,connection,dataDir:data,runId:input.resumeId?undefined:record.runId};
     delete next.onRecorded;
     const environment=(await loadTaskEnvironment(input.envFile??savedRun?.environment?.file)).values;
     const secrets=Object.entries(environment).filter(([key,value])=>value&&/PASSWORD|SECRET|TOKEN|KEY|CREDENTIAL/i.test(key)).map(([,value])=>value);
@@ -180,9 +183,9 @@ async function supervise(input:SupervisedInput,options:Options,data:string,root:
             const controllerFailure=state?.calls?.at(-1);
             const maySwitch=routing&&controllerFailure?.route?.role==='controller'&&state.stopConfirmed&&
                 (controllerFailure.status!=='GENERATED'||state.lastRoleFailure?.category==='PROTOCOL'||state.error?.includes('decision'));
-            const decision=supervisorDecision(await supervisorAgent({directory:path.join(attempt,'diagnosis'),
+            const diagnosisRequest={directory:path.join(attempt,'diagnosis'),
                 work:path.join(attempt,'agent-work'),readRoots:diagnosticRoots,
-                routing,backend,model,deadline,signal:abort.signal,stallMs:stallSeconds*1000,maxMs:milestoneSeconds*1000,
+                routing,connection,backend,model,deadline,signal:abort.signal,stallMs:stallSeconds*1000,maxMs:milestoneSeconds*1000,
                 schema:maySwitch?{...supervisorSchema,required:[...supervisorSchema.required,'switchController'],properties:{...supervisorSchema.properties,switchController:{type:'boolean'}}}:supervisorSchema,
                 prompt:`You are the outer Avenrail supervisor. Diagnose why the inner development task stopped or stalled.
 ${maySwitch?"On resume you may set switchController=true to use the next authorized Controller after this confirmed failed call.":""}
@@ -199,8 +202,18 @@ A stalled flag is a heuristic, not proof the process was dead or a tool had no e
 For a valid same-candidate sealed plan, retrySealedPlanId may select a proven stopped retry; repairSuccessMarkers enables
 only the existing mechanically constrained stdout repair. Both are re-executed, never old result reuse.
 Repeated unchanged failures require a different evidenced action or runtime repair. Current task model is
-${state?.executorModel??input.model??'default'}; model choice and total task deadline are retained.`}));
-            await supervisorEvidenceRefs(decision.evidenceRefs,path.join(attempt,'agent-work'),diagnosticRoots);
+${state?.executorModel??input.model??'default'}; model choice and total task deadline are retained.`};
+            let decision=supervisorDecision(await supervisorAgent(diagnosisRequest));
+            try{
+                await supervisorEvidenceRefs(decision.evidenceRefs,diagnosisRequest.work,diagnosticRoots);
+            }catch(error){
+                if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+                await atomic(path.join(attempt,'rejected-diagnosis.json'),{decision,error:String(error)});
+                decision=supervisorDecision(await supervisorAgent({...diagnosisRequest,
+                    directory:path.join(attempt,'diagnosis-correction'),
+                    prompt:diagnosisRequest.prompt+'\nA cited path could not be resolved. Inspect the actual directory listing and read the evidence before issuing a corrected diagnosis. Prior rejected references: '+JSON.stringify(decision.evidenceRefs)}));
+                await supervisorEvidenceRefs(decision.evidenceRefs,diagnosisRequest.work,diagnosticRoots);
+            }
             await atomic(path.join(attempt,'decision.json'),decision);
             await event(decision.action,decision.diagnosis);
             if(decision.action==='needs-input'){
@@ -213,7 +226,7 @@ ${state?.executorModel??input.model??'default'}; model choice and total task dea
                 const failures:string[]=[];
                 for(let retry=1;retry<=3&&!abort.signal.aborted;retry++){
                     try{
-                        repaired=await repairSupervisorRuntime({routing,source:record.runtime,
+                        repaired=await repairSupervisorRuntime({routing,connection,source:record.runtime,
                             directory:path.join(attempt,'runtime-repair-'+retry),additionalReadRoots:routing?diagnosticRoots:[attempt],
                             runRoot:routing?undefined:state?.root,diagnosis:JSON.stringify({diagnostic,decision,previousRepairFailures:failures}),
                             backend,model,deadline,signal:abort.signal,stallMs:stallSeconds*1000,maxMs:milestoneSeconds*1000});
@@ -240,7 +253,7 @@ ${state?.executorModel??input.model??'default'}; model choice and total task dea
                 requestedNextStep:decision.nextRequest,trust:'Diagnostic only. Normal verification and coverage gates still apply.'});
             next={prompt:state?'':input.prompt,dataDir:data,resumeId:state?record.runId:undefined,runId:state?undefined:record.runId,
                 maxSeconds:record.runId||unlimited?input.maxSeconds:Math.max(0.001,(deadline-Date.now())/1000),
-                unlimited,observationFile:note,rolePolicy:policy,
+                unlimited,observationFile:note,rolePolicy:policy,connection,
                 supervisorControllerFallback:maySwitch&&decision.action==='resume'&&decision.switchController===true?controllerFailure.route.id:undefined,
                 ...state?{}:{repo:input.repo,executor:input.executor,model:input.model,envFile:input.envFile,
                     installDependencies:input.installDependencies,planGroupSize:input.planGroupSize,

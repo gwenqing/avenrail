@@ -14,6 +14,7 @@
     "check:platform": "node scripts/check-platform.mjs"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.8.0",
     "@types/node": "^26.6.6",
     "esbuild": "^0.28.2",
     "fflate": "^0.8.3",

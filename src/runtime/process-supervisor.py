@@ -192,7 +192,7 @@ def cleanup_offline_container(record):
         return False
 
 
-def cleanup_session(directory, progress=None):
+def cleanup_session(directory, progress=None, trigger=None):
     directory = Path(directory)
     owner_file = directory / 'session.json'
     session = json.loads(owner_file.read_text())
@@ -200,6 +200,7 @@ def cleanup_session(directory, progress=None):
     files = sorted((directory / 'resources').glob('*.json'))
     # Stop launch guardians before checking their daemon-owned containers.
     files.sort(key=lambda f: json.loads(f.read_text()).get('kind') == 'offline-container')
+    session.setdefault('cleanupTrigger', trigger or 'lease_recovery')
     session.update(status='CLEANING', cleanupStartedAt=time.time())
     atomic(owner_file, session)
     if progress:
@@ -368,13 +369,18 @@ def lease(data, run_id, owner_pid, token):
 
     write_lock()
     print(json.dumps({'ready': True, 'file': str(file), 'scope': {'directory': str(directory), 'owner': owner, 'token': token}, 'recovered': recovered}), flush=True)
+    trigger = 'monitor_error'
     try:
         while alive(owner):
             if select.select([sys.stdin], [], [], .2)[0]:
-                if sys.stdin.readline().strip() in ('', 'release'):
+                line = sys.stdin.readline()
+                if not line or line.strip() == 'release':
+                    trigger = 'owner_pipe_closed' if not line else 'release_requested'
                     break
+        else:
+            trigger = 'owner_exited'
     finally:
-        result = cleanup_session(directory)
+        result = cleanup_session(directory, trigger=trigger)
         metadata['status'] = result['status']
         write_lock()
         print(json.dumps({'released': True, 'stopConfirmed': result['status'] == 'STOPPED'}), flush=True)

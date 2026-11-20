@@ -1,4 +1,4 @@
-import {failureDiagnosis,diagnosisPolicy} from '../orchestration/failure-diagnosis.js';
+import {diagnosticExcerpt,failureDiagnosis,diagnosisPolicy} from '../orchestration/failure-diagnosis.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -86,6 +86,7 @@ function summarize(observation: any, evidenceRef: string, planRef?: string) {
         pageErrors: Array.isArray(observation.observations) ? observation.observations.find((entry:any) =>
             Array.isArray(entry.pageErrors) && entry.pageErrors.length)?.pageErrors : undefined,
         failedObservations: failedObservations.length ? failedObservations : undefined,
+        stderr: diagnosticExcerpt(observation.stderr),
         affectedRequirementIds: observation.requirementIds,
         check: observation.check,
         status: observation.status,

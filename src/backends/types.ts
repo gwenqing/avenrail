@@ -2,6 +2,7 @@
 export type BackendId = 'codex'|'claude';
 export type NativeRequest = {
   work:string;dir:string;prompt:string;threadId?:string;deadline:number;signal:AbortSignal;model?:string;
+  connection?:import('./model-connection.js').ModelConnection;
   maxBudgetUsd?:number;authStore?:'ephemeral';sandbox?:'read-only'|'workspace-write';schema?:string;
   taskEnvironment?:Record<string,string>;
   dependencyNetwork?:boolean;

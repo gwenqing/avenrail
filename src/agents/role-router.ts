@@ -1,3 +1,4 @@
+import {modelConnection,type ModelConnection} from '../backends/model-connection.js';
 import path from 'node:path';
 import {promises as fs} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
@@ -8,8 +9,8 @@ type Group=typeof groups[number];
 const overrides=['supervisor-diagnosis','supervisor-repair','supervisor-review'];
 const scopes=['source','task-evidence','task-environment','runtime-diagnostics'] as const;
 type Scope=typeof scopes[number];
-type Binding={backend:BackendId;model?:string};
-type Policy={version:1;maxCostUsd?:number;independentReview:boolean;independentRepairReview:boolean;maxCalls:number;maxSwitches:number;
+type Binding={backend:BackendId;model?:string;connection?:string};
+type Policy={version:1;connections?:Record<string,ModelConnection>;maxCostUsd?:number;independentReview:boolean;independentRepairReview:boolean;maxCalls:number;maxSwitches:number;
     roles:Record<string,Binding[]>;allow:Partial<Record<BackendId,Scope[]>>};
 function keys(value:any,allowed:readonly string[]){
     if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!allowed.includes(k)))throw Error('Invalid role policy fields');
@@ -19,16 +20,26 @@ function budget(n:any,min:number){
     return n as number;
 }
 export function parseRolePolicy(p:any):Policy{
-    keys(p,['version','independentReview','independentRepairReview','maxCalls','maxSwitches','maxCostUsd','roles','allow']);
+    keys(p,['version','independentReview','independentRepairReview','maxCalls','maxSwitches','maxCostUsd','roles','allow','connections']);
     if(p.version!==1||typeof p.independentReview!=='boolean'||typeof p.independentRepairReview!=='boolean')throw Error('Invalid role policy version or independence settings');
     keys(p.roles,[...groups,...overrides]);keys(p.allow,['codex','claude']);
     if(p.maxCostUsd!==undefined&&(!Number.isFinite(p.maxCostUsd)||p.maxCostUsd/p.maxCalls<=0))throw Error('Invalid USD budget');
+    const connections:Record<string,ModelConnection>=Object.create(null);
+    if(p.connections!==undefined){
+        if(!p.connections||typeof p.connections!=='object'||Array.isArray(p.connections))throw Error('Invalid connections');
+        for(const name of Object.keys(p.connections).sort()){
+            if(!/^[a-z][a-z0-9_-]{0,63}$/.test(name))throw Error('Invalid model connection name');
+            connections[name]=modelConnection(p.connections[name]);
+        }
+    }
     const roles:Record<string,Binding[]>={};
     for(const key of [...groups,...overrides]){
         if(overrides.includes(key)&&p.roles[key]===undefined)continue;
         const bindings=p.roles[key];
         if(!Array.isArray(bindings)||!bindings.length||bindings.length>2)throw Error('Invalid role bindings for '+key);
-        roles[key]=bindings.map(b=>{keys(b,['backend','model']);return {backend:backendId(b.backend),...b.model===undefined?{}:{model:modelId(b.model)}};});
+        roles[key]=bindings.map(b=>{keys(b,['backend','model','connection']);
+            if(b.connection!==undefined&&(typeof b.connection!=='string'||!Object.hasOwn(connections,b.connection)))throw Error('Unknown model connection');
+            return {backend:backendId(b.backend),...b.connection?{connection:b.connection}:{},...b.model===undefined?{}:{model:modelId(b.model)}};});
         if(new Set(roles[key].map(b=>b.backend)).size!==bindings.length)throw Error('Duplicate provider in '+key);
     }
     const allow:Policy['allow']={};
@@ -37,7 +48,7 @@ export function parseRolePolicy(p:any):Policy{
         if(!Array.isArray(list)||list.some(s=>!scopes.includes(s)))throw Error('Invalid provider data scope');
         allow[provider]=scopes.filter(s=>list.includes(s));
     }
-    return {version:1,...p.maxCostUsd===undefined?{}:{maxCostUsd:p.maxCostUsd},independentReview:p.independentReview,independentRepairReview:p.independentRepairReview,maxCalls:budget(p.maxCalls,1),maxSwitches:budget(p.maxSwitches,0),roles,allow};
+    return {version:1,...p.connections===undefined?{}:{connections},...p.maxCostUsd===undefined?{}:{maxCostUsd:p.maxCostUsd},independentReview:p.independentReview,independentRepairReview:p.independentRepairReview,maxCalls:budget(p.maxCalls,1),maxSwitches:budget(p.maxSwitches,0),roles,allow};
 }
 export function roleGroup(kind:string):Group{
     if(kind==='controller'||kind==='controller-format')return 'controller';
@@ -49,22 +60,33 @@ export function roleGroup(kind:string):Group{
 }
 export function newRouter(policy:Policy){
     return {policy,digest:createHash('sha256').update(JSON.stringify(policy)).digest('hex'),positions:{} as Record<string,number>,calls:0,switches:0,
-        writers:[] as BackendId[],rejections:[] as {candidateId:string;callId:string}[]};
+        writers:[] as BackendId[],writerProviders:[] as string[],rejections:[] as {candidateId:string;callId:string}[]};
 }
 type Router=ReturnType<typeof newRouter>;
-export function routeBinding(r:Router,kind:string,options:{environment?:boolean;repairWriter?:BackendId;position?:number}={}){
+export function routeBinding(r:Router,kind:string,options:{environment?:boolean;repairWriter?:BackendId;repairProvider?:string;position?:number}={}){
     const role=roleGroup(kind),key=r.policy.roles[kind]?kind:role,bindings=r.policy.roles[key];
     const required:Scope[]=role==='supervisor'?['source','task-evidence','runtime-diagnostics']:['source','task-evidence'];
     if(options.environment)required.push('task-environment');
     const excluded=r.policy.independentReview&&['verifier','reviewer'].includes(role)?r.writers:[];
     for(let i=options.position??r.positions[key]??0;i<bindings.length;i++){
         const b=bindings[i];
+        const connection=b.connection?r.policy.connections![b.connection]:undefined;
+        const provider=connection?.provider??defaultProvider(b.backend);
+        if(r.policy.independentReview&&['reviewer','verifier'].includes(role)&&r.writerProviders?.includes(provider))continue;
+        if(kind==='supervisor-review'&&r.policy.independentRepairReview&&options.repairProvider===provider)continue;
         if(r.policy.maxCostUsd!==undefined&&b.backend!=='claude')continue;
         if(required.every(s=>r.policy.allow[b.backend]?.includes(s))&&!excluded.includes(b.backend)&&
            !(kind==='supervisor-review'&&r.policy.independentRepairReview&&options.repairWriter===b.backend))
-            return {key,role,kind,index:i,...b,maxBudgetUsd:r.policy.maxCostUsd===undefined?undefined:r.policy.maxCostUsd/r.policy.maxCalls};
+            return {key,role,kind,index:i,...b,provider,maxBudgetUsd:r.policy.maxCostUsd===undefined?undefined:r.policy.maxCostUsd/r.policy.maxCalls};
     }
     throw Error('ROLE_ROUTE_BLOCKED: no authorized independent binding for '+kind);
+}
+function defaultProvider(backend:BackendId){return backend==='codex'?'openai':'anthropic';}
+export function recordWriter(r:Router,receipt:{backend:BackendId;provider?:string}){
+    if(!r.writers.includes(receipt.backend))r.writers.push(receipt.backend);
+    r.writerProviders??=[];
+    const provider=receipt.provider??defaultProvider(receipt.backend);
+    if(!r.writerProviders.includes(provider))r.writerProviders.push(provider);
 }
 export type Route=ReturnType<typeof routeBinding>;
 export function switchRoute(r:Router,next:Route,stopped:boolean){
@@ -77,7 +99,7 @@ export function beginRoute(r:Router,route:Route,state:any){
     r.calls++;
 
     return {id:randomUUID(),runId:state.id,revision:state.revision,policyDigest:r.digest,role:route.role,callKind:route.kind,
-        backend:route.backend,model:route.model??null,bindingIndex:route.index,modelBudgetUsd:route.maxBudgetUsd,
+        backend:route.backend,provider:route.provider,connection:route.connection,model:route.model??null,bindingIndex:route.index,modelBudgetUsd:route.maxBudgetUsd,
         candidateId:state.candidateId,contractDigest:state.acceptanceContract?.digest,
         verificationId:state.verificationId,planDigest:state.verification?.planDigest,startedAt:Date.now()};
 }
@@ -101,8 +123,9 @@ export function deliveryRoute(state:any){
         call.route.callKind!=='coverage'||call.route.runId!==state.id||call.route.candidateId!==state.candidateId||
         call.route.contractDigest!==state.acceptanceContract?.digest||call.route.verificationId!==state.verificationId||
         call.route.planDigest!==state.verification?.planDigest||record.accepted!==true||
-        !r.policy.roles.reviewer.some(b=>b.backend===call.route.backend&&(b.model??null)===call.route.model)||
-        (r.policy.independentReview&&r.writers.includes(call.route.backend))||
+        !r.policy.roles.reviewer.some(b=>b.backend===call.route.backend&&b.connection===call.route.connection&&(b.model??null)===call.route.model&&
+            (b.connection?r.policy.connections?.[b.connection]?.provider:defaultProvider(b.backend))===(call.route.provider??defaultProvider(call.route.backend)))||
+        (r.policy.independentReview&&(r.writers.includes(call.route.backend)||r.writerProviders?.includes(call.route.provider??defaultProvider(call.route.backend))))||
         state.unsettledReviews?.some((row:any)=>row.candidateId===state.candidateId)||
         r.rejections.some(row=>row.candidateId===state.candidateId))throw Error('ROLE_REVIEW_BLOCKED: missing independent acceptance or unresolved candidate rejection');
     return call.route;
