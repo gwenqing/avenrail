@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { mergeContract, validatePlan } from '../../src/acceptance/acceptance.js';
+import { recentFailedSteps } from '../../src/acceptance/review-evidence.js';
 import { fileManifest } from '../../src/workspace/project.js';
 import { createRuntimeMetrics } from '../../src/state/runtime-metrics.js';
 import { executeVerification } from '../../src/verification/verification.js';
@@ -97,4 +98,41 @@ test('prerequisites must refer to earlier checks and preparation cannot be decla
     ]) {
         assert.throws(() => validatePlan({...plan, checks: invalid}, contract, original), /prerequisites|phase preparation/);
     }
+});
+
+test('retry context preserves recorded failures for each check method and candidate',async t=>{
+    const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-browser-retry-'));
+    t.after(()=>fs.rm(root,{recursive:true,force:true}));
+    const verificationId='1-100';
+    const dir=path.join(root,'verifications',verificationId);
+    await fs.mkdir(dir,{recursive:true});
+    const binding={candidateId,contractDigest:contract.digest,planDigest:'plan',verificationId};
+    await fs.writeFile(path.join(dir,'plan.json'),JSON.stringify({...binding,checks:[{id:'play'}]}));
+    const target='http://127.0.0.1:{PORT}/index.html';
+    const navigation={action:'goto',selector:'body',value:target,url:'about:blank',status:'FAIL',error:'TypeError: Invalid URL'};
+    const assertion={status:'ERROR',stage:'decode',actual:{format:'unexpected'},details:'x'.repeat(3100)};
+    for(const [method,entry] of [['browser',navigation],['command',assertion]] as const){
+        const failure={...binding,check:'play',method,status:'FAIL',requirementIds:['workflow'],observations:[entry]};
+        await fs.writeFile(path.join(dir,'report.json'),JSON.stringify({...binding,status:'FAIL',observations:[failure]}));
+        const retry=await readVerificationFailures(root,candidateId,contract.digest);
+        assert.deepEqual(retry?.failures[0].failedObservations,[entry]);
+        assert.deepEqual(retry?.failures[0].affectedRequirementIds,['workflow']);
+    }
+    assert.equal(await readVerificationFailures(root,'other',contract.digest),null);
+});
+
+
+test('retry context retains distinct failed steps on this candidate and identifies their position', () => {
+    function attempt(id: string, expected: string, candidate = candidateId) {
+        const binding = {verificationId: id, candidateId: candidate, planDigest: id, contractDigest: contract.digest};
+        return {result: {...binding, planRef: id, observations: [{...binding, status: 'FAIL', check: 'flow',
+            observations: [{action: 'click', selector: 'button'}, {action: 'assertText', selector: 'output',
+                expected, status: 'FAIL', error: 'observed a different result'}]}]}};
+    }
+    const history = [attempt('1','first'), attempt('2','second'), attempt('3','first'), attempt('4','foreign','elsewhere')];
+    const failures = recentFailedSteps(history, candidateId, contract.digest);
+    assert.deepEqual(failures.map(item => item.verificationId), ['3','2']);
+    assert.equal(failures[0].step, 2);
+    assert.equal(failures[0].precedingActions[0].selector, 'button');
+    assert.deepEqual(recentFailedSteps(history, candidateId, 'different-contract'), []);
 });

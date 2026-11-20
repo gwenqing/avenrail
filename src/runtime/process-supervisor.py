@@ -9,6 +9,7 @@ import errno
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import select
 import signal
@@ -172,12 +173,33 @@ def terminate(record, file=None):
         time.sleep(.1)
 
 
+def cleanup_offline_container(record):
+    name, endpoint = record.get('name', ''), record.get('endpoint', '')
+    if not re.fullmatch(r'avenrail-offline-[a-f0-9-]{36}', name) or not endpoint.startswith('unix:///'):
+        return False
+    env = {'PATH': os.environ['PATH'], 'DOCKER_HOST': endpoint}
+    def ids():
+        result = subprocess.run(['docker', 'ps', '-aq', '--no-trunc', '--filter', 'label=avenrail.offline='+name],
+                                capture_output=True, text=True, check=True, timeout=15, env=env)
+        return result.stdout.split()
+    try:
+        for cid in ids():
+            if not re.fullmatch(r'[a-f0-9]{64}', cid):
+                return False
+            subprocess.run(['docker', 'rm', '-f', cid], capture_output=True, timeout=15, env=env)
+        return not ids()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def cleanup_session(directory, progress=None):
     directory = Path(directory)
     owner_file = directory / 'session.json'
     session = json.loads(owner_file.read_text())
     resources = []
     files = sorted((directory / 'resources').glob('*.json'))
+    # Stop launch guardians before checking their daemon-owned containers.
+    files.sort(key=lambda f: json.loads(f.read_text()).get('kind') == 'offline-container')
     session.update(status='CLEANING', cleanupStartedAt=time.time())
     atomic(owner_file, session)
     if progress:
@@ -195,6 +217,8 @@ def cleanup_session(directory, progress=None):
         identities = [*record.get('members', []), record.get('guard')]
         if terminal and not any(alive(saved) for saved in identities):
             confirmed = True
+        elif record.get('kind') == 'offline-container':
+            confirmed = cleanup_offline_container(record)
         elif record.get('guard') or record.get('members'):
             confirmed = terminate(record)
         else:

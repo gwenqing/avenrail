@@ -8,6 +8,8 @@ import {failureDiagnosis} from '../../src/orchestration/failure-diagnosis.js';
 import {mergeContract,validatePlan,bindObservation} from '../../src/acceptance/acceptance.js';
 import {auditOriginalScope,currentScopeAudit,validateScopeAudit,requirementProgress} from '../../src/acceptance/scope-audit.js';
 import {buildBatchedPlan} from '../../src/acceptance/plan-batches.js';
+import {rejectedCoveragePlans} from '../../src/acceptance/coverage.js';
+import {browserAddressFailure} from '../../src/verification/verification-tools.js';
 import {executeVerification} from '../../src/verification/verification.js';
 import {createRuntimeMetrics} from '../../src/state/runtime-metrics.js';
 const original='Require authentication. Return documents. Keep audit history.';
@@ -96,4 +98,51 @@ test('invalid plan is rejected by the real verification entry point before any c
  }),/UNDEFINED_CAPTURE/);
  assert.equal(generated,2);assert.equal(executed,0);
  await assert.rejects(fs.access(path.join(root,'verifications')),{code:'ENOENT'});
+});
+
+test('a bound evidence gap survives a new verification ID and forces planning past the cache',async t=>{
+ const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-coverage-gap-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const record={candidateId:'candidate',verificationId:'v1',contractDigest:contract.digest,planDigest:validatePlan({...plan([step('GET',{status:401})]),reuseGuards:[]},contract,original),environment:'env',fileDigest:'file',guardFiles:{},reusable:false,reuseBlockers:[],explicitGuards:[],sourcePaths:[]};
+ const state={candidateId:'candidate',planEnvironment:'env',acceptanceContract:contract,planRecords:[record,{...record,verificationId:'v2'}]};
+ const dir=path.join(root,'verifications','v1');
+ await fs.mkdir(dir,{recursive:true});
+ const review={...record,accepted:false,review:{unverified:[{required:true,text:'Exercise anonymous access'}]}};
+ const save=(value:unknown)=>fs.writeFile(path.join(dir,'coverage.json'),JSON.stringify(value));
+ await save(review);
+ const gaps=await rejectedCoveragePlans(root,state);
+ assert.deepEqual(gaps.get(record.planDigest),['Exercise anonymous access']);
+ const input={root,candidateId:'candidate',environment:'env',contract,original,failedCheckIds:[],generate:async()=>plan([step('GET',{status:401})])};
+ await buildBatchedPlan(input);
+ const rejectedPlanDigests=[...gaps.keys()];
+ await assert.rejects(buildBatchedPlan({...input,rejectedPlanDigests}),/repeat a plan rejected/);
+ const updated=await buildBatchedPlan({...input,rejectedPlanDigests,generate:async()=>plan([step('POST',{status:403})])});
+ assert.equal(updated.checks[0].steps[0].action,'POST');
+ await save({...review,planDigest:'unbound'});
+ assert.equal((await rejectedCoveragePlans(root,state)).size,0);
+ await save({...review,review:{unverified:[{required:false,text:'optional'}]}});
+ assert.equal((await rejectedCoveragePlans(root,state)).size,0);
+});
+
+test('browser navigation uses the assigned service origin and planning feedback follows the candidate',async t=>{
+ const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-browser-context-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const browserPlan=(value:string,action='goto')=>({...plan([]),checks:[{...check([]),method:'browser',steps:[{
+  action,selector:'',value,expected:action==='assertURL'?value:'',
+ }]}]});
+ const origin='http://127.0.0.1:51983';
+ for(const address of ['http://127.0.0.1:{PORT}/','http://127.0.0.1:4173/','file:index.html','//example.org/']){
+  for(const action of ['goto','assertURL']){
+   const failure=browserAddressFailure(origin,browserPlan(address,action).checks[0].steps);
+   assert.equal(failure?.argument,address);
+   assert.equal(failure?.serviceOrigin,origin);
+  }
+ }
+ for(const address of ['', '/', origin+'/custom-entry','/docs/view?mode=1#play']){
+  for(const action of ['goto','assertURL'])assert.equal(browserAddressFailure(origin,browserPlan(address,action).checks[0].steps),undefined);
+ }
+ const input={root,candidateId:'candidate',environment:'env',contract,original,failedCheckIds:[],generate:async()=>({...plan([]),contractDigest:'wrong'})};
+ await assert.rejects(buildBatchedPlan(input),/acceptance contract/);
+ await buildBatchedPlan({...input,candidateId:'other',generate:async(_,feedback)=>{assert.equal(feedback,'');return browserPlan('/');}});
+ await buildBatchedPlan({...input,generate:async(_,feedback)=>{assert.match(feedback,/acceptance contract/);return browserPlan('/');}});
 });

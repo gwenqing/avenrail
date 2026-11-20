@@ -8,6 +8,17 @@ test('complete runtime wiring: real file/Node/Git checks, explicit model/isolati
  const run=spawnSync(process.execPath,['--no-warnings','--experimental-vm-modules',fixture,'--p1','--completion'],{encoding:'utf8',timeout:30000,maxBuffer:8*1024*1024});
  assert.equal(run.status,0,run.stderr+'\n'+run.stdout);
  const r=JSON.parse(run.stdout);
+ await t.test('repeated invalid plans end an unlimited run with a saved failure, and a repaired plan can deliver',()=>{
+  const stalled=r['plan-stall'],repaired=r['plan-feedback-repair'];
+  assert.equal(stalled.unlimited,true);
+  assert.equal(stalled.status,'NO_NEW_OBSERVATION');
+  assert.equal(stalled.savedStatus,stalled.status);
+  assert.equal(stalled.stopConfirmed,true);
+  assert.equal(stalled.artifactExists,false);
+  assert.equal(stalled.verifiers,6);
+  assert.equal(repaired.status,'SUCCESS');
+  assert.equal(repaired.artifactExists,true);
+ });
  await t.test('unlimited resume passes an expired deadline and spent call budgets with the newly selected model',()=>{
   const task=r['unlimited-resume'];
   assert.equal(task.stoppedBeforeResume,'BUDGET_EXHAUSTED');

@@ -67,6 +67,7 @@ export async function supervisorDiagnosticRoots(runtime:string,attempt:string,da
 const protectedFiles=new Set(['src/runtime/service-tunnel.ts','src/runtime/service-runner.ts','src/runtime/executables.ts','src/acceptance/acceptance.ts','src/acceptance/coverage.ts','src/state/run-store.ts','src/workspace/project.ts',
     'src/acceptance/scope-audit.ts','src/delivery/delivery.ts','src/agents/implementation-handoff.ts','src/acceptance/plan-preflight.ts',
     'src/runtime/permissions.ts','src/runtime/isolation.ts','src/runtime/command-runner.ts','src/verification/verification-tools.ts',
+    'src/verification/offline-browser.ts','src/verification/pixel-assertions.ts','src/runtime/offline-browser-launch.sh','src/runtime/playwright-seccomp.json','runtime/offline-browser.Dockerfile',
     'src/runtime/process.ts','src/runtime/process-scope.ts','src/runtime/process-supervisor.py','src/workspace/workspace.ts',
     'src/runtime/task-environment.ts','src/agents/native-tools.ts','src/acceptance/success-marker.ts']);
 

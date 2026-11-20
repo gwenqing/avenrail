@@ -80,7 +80,13 @@ export async function readVerificationFailures(root: string, candidateId: string
 }
 
 function summarize(observation: any, evidenceRef: string, planRef?: string) {
+    const failedObservations = Array.isArray(observation.observations)
+        ? observation.observations.filter((entry:any)=>entry?.status==='FAIL' || entry?.status==='ERROR') : [];
     return {
+        pageErrors: Array.isArray(observation.observations) ? observation.observations.find((entry:any) =>
+            Array.isArray(entry.pageErrors) && entry.pageErrors.length)?.pageErrors : undefined,
+        failedObservations: failedObservations.length ? failedObservations : undefined,
+        affectedRequirementIds: observation.requirementIds,
         check: observation.check,
         status: observation.status,
         failureKind: observation.failureKind,

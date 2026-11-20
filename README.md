@@ -54,3 +54,17 @@ node lib/cli/cli.js inspect RUN_ID --report acceptance.html --data-dir runtime-d
 ```
 
 报告保存到指定的新 HTML 文件，可离线查看。每条需求列出当前覆盖结论，以及按候选和验收编号区分的检查记录。原始日志和截图保存在运行目录。执行中的任务也可导出当时的快照。历史任务缺少逐项证据时，报告显示可用范围。
+
+### 离线文件与画面验收
+
+本机有 Docker Engine 时，可先构建可选的离线浏览器镜像：
+
+```sh
+docker build -t avenrail-offline-browser:1 -f runtime/offline-browser.Dockerfile runtime
+```
+
+浏览器计划可用 `service: {"file":"相对入口文件"}`。CLI 将本轮候选快照只读挂载到无网络容器，以非 root 身份通过 Chromium 沙箱打开真实的文件地址。执行检查时仅使用已安装的本地镜像。容器通过管道连接，无需映射端口。镜像内容 ID、隔离设置和观察结果进入本轮记录。Docker 套接字只由可信 CLI 使用，不挂入候选容器。
+
+`capturePixels` 保存元素截图，用 `value` 命名基准。其 `expected` 可留空以保存整张元素截图，也可填 JSON 字符串，包含 `color` 和可选的 RGB 通道容差 `tolerance`、归一化区域 `region: [left, top, width, height]`。`assertPixels` 按断言指定的颜色和区域，对同一元素的基准图和当前图比较像素数或质心位置，使用 `minCount`、`maxCount` 或相对于基准的 `minDeltaX`、`maxDeltaY` 等界限。像素质心按 CSS 像素计。独立的原生回归可通过 `node --import tsx tests/native/offline-browser.ts` 运行。
+
+容器 seccomp 配置来自 [Playwright 的 Chromium 用户命名空间配置](https://github.com/microsoft/playwright/blob/v1.64.1/utils/docker/seccomp_profile.json)。

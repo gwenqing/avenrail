@@ -25,6 +25,15 @@ export async function candidateFile(project:string,relative:string) {
 /** Additional interactions stay inside the managed browser; no generated script runs in the host process. */
 export async function browserAction(page:Page,step:any,project:string,evidenceDir:string):Promise<any> {
  const locator=page.locator(step.selector||'html');
+ if(step.action==='keyDown'){
+  if(step.selector)await locator.focus();
+  await page.keyboard.down(step.value);
+  return {key:step.value};
+ }
+ if(step.action==='keyUp'){
+  await page.keyboard.up(step.value);
+  return {key:step.value};
+ }
  if(step.action==='upload') {
   const names=step.value.startsWith('[')?JSON.parse(step.value):[step.value];
   if(!Array.isArray(names)||!names.length||names.length>20||names.some(n=>typeof n!=='string'))throw Error('Invalid upload files');

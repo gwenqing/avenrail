@@ -84,3 +84,18 @@ test('coverage check IDs are limited to actual sealed mappings, while honest neg
  for(const verdict of ['FAIL','INCONCLUSIVE'])assert.equal(admits(bound,{requirementId:'doc',checkIds:[],verdict}),true);
  assert.throws(()=>bindCoverageSchema(coverageSchema,contract,{checks:[]}),/No sealed required check/);
 });
+
+test('the verifier schema requires the service and steps used by the managed runner',()=>{
+ const bound=bindPlanSchema(acceptancePlanSchema(planSchema),contract);
+ const variants=bound.properties.checks.items.anyOf;
+ for(const method of ['browser','http']){
+  const matching=variants.filter((variant:any)=>variant.properties.method.enum.includes(method));
+  assert.ok(matching.length>0);
+  for(const variant of matching){
+   assert.equal(variant.properties.service.type,'object');
+   if(variant.properties.service.required.includes('file'))assert.equal(method,'browser');
+   else assert.ok(variant.properties.service.required.includes('argv'));
+   assert.equal(variant.properties.steps.minItems,1);
+  }
+ }
+});

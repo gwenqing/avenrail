@@ -12,12 +12,12 @@ export const pythonPath=process.env.AVENRAIL_PYTHON_PATH??'python3';
 const scopes=new AsyncLocalStorage<ProcessScope>();
 export function inProcessScope<T>(scope:ProcessScope|undefined,body:()=>Promise<T>){return scope?scopes.run(scope,body):body();}
 
-function reserveResource(kind:string){
+function reserveResource(kind:string,metadata?:{name:string;endpoint:string}){
  const scope=scopes.getStore();if(!scope)return;
  const directory=path.join(scope.directory,'resources');mkdirSync(directory,{recursive:true});
  const file=path.join(directory,randomUUID()+'.json'),temporary=file+'.tmp';
  const fd=openSync(temporary,'wx',0o600);
- try{writeFileSync(fd,JSON.stringify({owner:scope.owner,token:scope.token,kind,status:'RESERVED',createdAt:Date.now()}));fsyncSync(fd);}finally{closeSync(fd);}
+ try{writeFileSync(fd,JSON.stringify({owner:scope.owner,token:scope.token,kind,...metadata,status:'RESERVED',createdAt:Date.now()}));fsyncSync(fd);}finally{closeSync(fd);}
  renameSync(temporary,file);const parent=openSync(directory,'r');try{fsyncSync(parent);}finally{closeSync(parent);}
  return file;
 }
@@ -37,4 +37,8 @@ export function spawnSupervised(executable:string,argv:string[],options:SpawnOpt
 export function superviseBrowser(options:LaunchOptions,executable:string):LaunchOptions{
  const record=reserveResource('browser');if(!record)return options;
  return {...options,executablePath:supervisorFile,env:{...options.env,AVENRAIL_GUARD_RECORD:record,AVENRAIL_GUARD_EXECUTABLE:executable}};
+}
+
+export function reserveOfflineContainer(name:string,endpoint:string){
+ return reserveResource('offline-container',{name,endpoint});
 }

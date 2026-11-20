@@ -34,7 +34,7 @@ async function scenario(name){
  const requirements=[{id:'R1',text:design?(name==='document-audit'?'Produce an audit report.':'Only write a design document.'):'Return 2.',sourceQuote:design?original:'Return 2.',evidenceKind:design?'semantic':'behavior'}];
  if(omission||scopeCase)requirements.push({id:'R2',text:'Preserve input.',sourceQuote:'Preserve input.',evidenceKind:'behavior'});
  const unlimitedResume=name==='unlimited-resume';
- const steps=name==='audit-only'?['delegate','verify','stop']:name==='audit-repair'?['delegate','delegate','verify','finalize']:name==='scope-missing'?['delegate','stop']:name==='scope-repair'?['delegate','delegate','verify','finalize']:unlimitedResume?['delegate','delegate','verify','finalize']:name==='no-contract'?['delegate','stop']:(name==='stale'||name==='syntax-repair')?['delegate','verify','verify','finalize','stop']:name==='downgrade'?['delegate','verify','delegate','stop']:['delegate','verify','finalize','stop'];
+ const steps=name==='plan-stall'?['delegate','verify','inspect','verify','verify','verify']:name==='plan-feedback-repair'?['delegate','verify','verify','finalize']:name==='audit-only'?['delegate','verify','stop']:name==='audit-repair'?['delegate','delegate','verify','finalize']:name==='scope-missing'?['delegate','stop']:name==='scope-repair'?['delegate','delegate','verify','finalize']:unlimitedResume?['delegate','delegate','verify','finalize']:name==='no-contract'?['delegate','stop']:(name==='stale'||name==='syntax-repair')?['delegate','verify','verify','finalize','stop']:name==='downgrade'?['delegate','verify','delegate','stop']:['delegate','verify','finalize','stop'];
  let executorWorkspace;let index=0,verifiers=0,executors=0,state,leasesReleased=0,commands=0,syntaxProbes=0;const roles=[],requestTrace=[];
  const initialListeners={sigint:process.listenerCount('SIGINT'),sigterm:process.listenerCount('SIGTERM')};
  const persist=async(file,value)=>{if(name==='metrics-write-error'&&path.basename(file)==='metrics.json')throw Error('Injected metrics write failure');if(name==='persistence-error'&&path.basename(file)==='run.json'&&value.calls?.some(c=>/executor$/.test(c.dir)))throw Error('Injected state persistence failure');return atomic(file,value);};
@@ -104,7 +104,15 @@ async function scenario(name){
    }
    verifiers++;
    const persisted=JSON.parse(await fs.readFile(path.join(path.resolve(input.dir,'../..'),'run.json'),'utf8'));state.acceptanceContract=persisted.acceptanceContract;
-   const plan={contractDigest:name==='stale'&&verifiers>=2?'stale-contract':state.acceptanceContract.digest,coverage:'Fixture coverage',reuseGuards:[],checks:requirements.map(r=>({
+   const retryCase=name==='plan-stall'||name==='plan-feedback-repair';
+   const badDraft=retryCase && (name==='plan-stall'||verifiers<=2);
+   if(retryCase && verifiers>1){
+    const ref=input.prompt.match(/Read the rejected draft and its diagnostic for this planning group at (.+?)\. Correct the draft/);
+    if(!ref)throw Error('Missing rejected draft reference');
+    const feedback=JSON.parse(await fs.readFile(ref[1],'utf8'));
+    if(!feedback.error.includes(state.acceptanceContract.digest)||feedback.draft.contractDigest!=='wrong-'+(verifiers-1))throw Error('Draft not paired with its actual diagnostic');
+   }
+   const plan={contractDigest:badDraft?'wrong-'+verifiers:name==='stale'&&verifiers>=2?'stale-contract':state.acceptanceContract.digest,coverage:'Fixture coverage',reuseGuards:[],checks:requirements.map(r=>({
     id:'check-'+r.id,requirement:r.text,sourceRefs:[design?'DESIGN.md':'app.mjs'],sourceQuote:r.sourceQuote,required:true,
     requirementIds:[r.id],evidenceKind:r.evidenceKind,assertion:{subject:design?'DESIGN.md':'app.mjs',exercise:design?'Read design':'Run program',expected:r.text},
     method:design?'semantic':'command',argv:design?[]:[process.execPath,'app.mjs'],expectedExit:0,expectedStdout:name==='downgrade'?'NOT_PRESENT':'2',timeoutMs:5000,service:null,steps:[]
@@ -164,7 +172,7 @@ async function scenario(name){
  try{
   const entry=await load('entry');await entry.link((id,reference)=>load(id,reference));await entry.evaluate();
   const dataDir=path.join(root,'data');
-  let result=await entry.namespace.runNext({prompt:original,repo:originalRepo,maxSeconds:60,
+  let result=await entry.namespace.runNext({prompt:original,repo:originalRepo,maxSeconds:60,unlimited:name==='plan-stall',
     maxDecisions:name==='auto-budget'||unlimitedResume?1:24,maxWork:unlimitedResume?1:undefined,
     model:unlimitedResume?'fixture-first':undefined,followUps:name!=='auto-disabled',
     executor:name.startsWith('claude-')?'claude':'codex',dataDir});
@@ -191,6 +199,6 @@ async function scenario(name){
  }catch(error){if(name!=='persistence-error')throw error;return {thrown:String(error),roles,leasesReleased,listenerDelta:{sigint:process.listenerCount('SIGINT')-initialListeners.sigint,sigterm:process.listenerCount('SIGTERM')-initialListeners.sigterm}};
  }finally{await fs.rm(root,{recursive:true,force:true});for(const workspace of workspaces)await fs.rm(workspace,{recursive:true,force:true});}
 }
-const names=process.argv.includes('--staged-delivery')?['staged-delivery-valid','staged-delivery-bad-patch','staged-delivery-no-source']:['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--completion')?['audit-only','audit-repair','document-audit','scope-missing','scope-repair','unlimited-resume','syntax-repair','auto-happy','auto-design','auto-omission','auto-fail','auto-stop-unconfirmed','auto-partial','auto-budget','auto-disabled','reuse-repair','reuse-guard','reuse-tampered','claude-loop','claude-repair','claude-existing-repo']:[]),...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
+const names=process.argv.includes('--staged-delivery')?['staged-delivery-valid','staged-delivery-bad-patch','staged-delivery-no-source']:['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--completion')?['plan-stall','plan-feedback-repair','audit-only','audit-repair','document-audit','scope-missing','scope-repair','unlimited-resume','syntax-repair','auto-happy','auto-design','auto-omission','auto-fail','auto-stop-unconfirmed','auto-partial','auto-budget','auto-disabled','reuse-repair','reuse-guard','reuse-tampered','claude-loop','claude-repair','claude-existing-repo']:[]),...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
 const result={};for(const name of names)result[name]=await scenario(name);
 console.log(JSON.stringify(result));

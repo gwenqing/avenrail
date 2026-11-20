@@ -4,7 +4,7 @@ import {promises as fs} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {saveCheckpoint,restoreWorkspace,extendBudget} from '../../src/state/checkpoint.js';
-import {readOnlyRetry} from '../../src/orchestration/recovery.js';
+import {readOnlyRetry,VerificationRetryProgress} from '../../src/orchestration/recovery.js';
 import {loadTaskEnvironment} from '../../src/runtime/task-environment.js';
 import {mergeContract} from '../../src/acceptance/acceptance.js';
 import {buildBatchedPlan,applyPlanGroupSize} from '../../src/acceptance/plan-batches.js';
@@ -67,4 +67,20 @@ test('explicit planning group change records the limit without extending time or
  applyPlanGroupSize(state,4,true);assert.equal(state.limits.planGroupSize,4);assert.equal(state.deadline,12345);
  assert.deepEqual(state.acceptanceContract.requirements,['all original scope']);assert.equal(state.history.length,1);assert.equal(state.limitChanges[0].previous,16);assert.equal(state.limitChanges[0].next,4);
  for(const n of [0,17,1.5,NaN])assert.throws(()=>applyPlanGroupSize(state,n,true),/plan-group-size/);
+});
+
+test('unlimited verification detects alternating errors across inspections and renamed checks',()=>{
+ const progress=new VerificationRetryProgress();
+ const retry=(result:any,kind='verify',candidate='c',contract='contract')=>progress.observe(candidate,contract,kind,result);
+ const fail=(id:string,requirement:string)=>({status:'FAIL',observations:[{required:true,check:id,candidateId:'c',contractDigest:'contract',requirementIds:[requirement],method:'command',status:'FAIL'}]});
+ assert.equal(retry({status:'ERROR',error:'invalid plan'}),0);
+ assert.equal(retry(fail('one','r1')),0);
+ assert.equal(retry({status:'ERROR',error:'different diagnostic'}),1);
+ assert.equal(retry({},'inspect'),undefined);
+ assert.equal(retry(fail('renamed','r1')),2);
+ assert.equal(retry(fail('other','r2')),0);
+ assert.equal(retry({status:'PASS'}),undefined);
+ assert.equal(retry({status:'ERROR'}),0);
+ assert.equal(retry({status:'ERROR'},'verify','changed'),0);
+ assert.equal(retry({status:'ERROR'},'verify','changed','extended'),0);
 });

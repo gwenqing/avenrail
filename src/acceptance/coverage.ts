@@ -1,5 +1,7 @@
 import {contractCoverage,validateContract,type AcceptanceContract} from './acceptance.js';
 import path from 'node:path';
+import {promises as fs} from 'node:fs';
+import type {ReusablePlan} from './plan-reuse.js';
 import {isDeepStrictEqual} from 'node:util';
 import {observedSuccessMarker} from './success-marker.js';
 export function coverageIdentity(verification:any) {
@@ -13,6 +15,22 @@ export function currentCoverageReview(state:any) {
     v.verificationId!==state.verificationId||v.candidateId!==state.candidateId||
     v.contractDigest!==state.acceptanceContract?.digest)return null;
  return Object.entries(coverageIdentity(v)).every(([key,value])=>review[key]===value)?review:null;
+}
+/** Only a review bound to the same candidate, contract and execution environment can rule out a plan. */
+export async function rejectedCoveragePlans(root:string,state:{candidateId:string;planEnvironment:string;acceptanceContract:AcceptanceContract;planRecords:ReusablePlan[]}) {
+ const rejected=new Map<string,string[]>();
+ for(const record of state.planRecords) {
+  if(record.candidateId!==state.candidateId || record.contractDigest!==state.acceptanceContract.digest || record.environment!==state.planEnvironment)continue;
+  const file=path.join(root,'verifications',record.verificationId,'coverage.json');
+  let saved;
+  try {saved=JSON.parse(await fs.readFile(file,'utf8'));}
+  catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
+  if(!Object.entries(coverageIdentity(record)).every(([key,value])=>saved[key]===value) || saved.accepted!==false)continue;
+  const missing:string[]=(saved.review?.unverified??[]).filter((item:any)=>item.required===true).map((item:any)=>item.text);
+  for(const row of saved.review?.requirements??[])if(row.verdict==='FAIL'||row.verdict==='INCONCLUSIVE')missing.push(row.limitation||row.text);
+  if(missing.length)rejected.set(record.planDigest,missing);
+ }
+ return rejected;
 }
 export const evidenceKey=(value:string)=>typeof value==='string'&&value.startsWith('project/')?value.slice(8):value;
 export const coverageSchema={type:'object',additionalProperties:false,required:['complete','requirements','unverified','conflicts','corrections'],properties:{complete:{type:'boolean'},unverified:{type:'array',items:{type:'object',additionalProperties:false,required:['text','sourceQuote','required'],properties:{text:{type:'string'},sourceQuote:{type:'string'},required:{type:'boolean'}}}},conflicts:{type:'array',items:{type:'string'}},requirements:{type:'array',items:{type:'object',additionalProperties:false,required:['requirementId','text','sourceQuote','method','checkIds','evidencePaths','verdict','limitation'],properties:{requirementId:{type:'string'},text:{type:'string'},sourceQuote:{type:'string'},method:{enum:['machine','semantic']},checkIds:{type:'array',items:{type:'string'}},evidencePaths:{type:'array',items:{type:'string'}},verdict:{enum:['PASS','FAIL','INCONCLUSIVE']},limitation:{type:'string'}}}},corrections:{type:'array',items:{type:'object',additionalProperties:false,required:['verificationId','checkId','reason','sourceQuote'],properties:{verificationId:{type:'string'},checkId:{type:'string'},reason:{type:'string'},sourceQuote:{type:'string'}}}}}};

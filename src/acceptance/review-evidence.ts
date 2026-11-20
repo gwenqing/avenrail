@@ -8,3 +8,53 @@ export function reviewObservationIndex(observations: any[]) {
 }
 
 export const readReviewEvidence = 'The indexes are navigation metadata. Before making a finding, read the relevant entries from the referenced JSON files by exact check ID. Inspect the actual argv, steps and observations for the requirements you judge. Read bounded slices or selected fields rather than dumping entire files. Use INCONCLUSIVE when the necessary evidence is unavailable.';
+
+/** References for plan drafting only. No prior observation is published as a current result. */
+export function priorPassingCheckRefs(history:any[],contractDigest:string|undefined) {
+    const seen=new Set<string>(),refs=[];
+    for(let i=history.length-1;i>=0;i--){
+        const report=history[i].result;
+        if(!report?.verificationId || !report.planRef || report.contractDigest!==contractDigest)continue;
+        for(const o of report.observations??[]){
+            if(o.status!=='PASS' || !o.required || o.verificationId!==report.verificationId ||
+               o.candidateId!==report.candidateId || o.planDigest!==report.planDigest ||
+               o.contractDigest!==contractDigest || !Array.isArray(o.requirementIds))continue;
+            const keys=o.requirementIds.map((id:string)=>JSON.stringify([id,o.method,o.evidenceKind]));
+            if(keys.every((key:string)=>seen.has(key)))continue;
+            keys.forEach((key:string)=>seen.add(key));
+            refs.push({planRef:report.planRef,candidateId:report.candidateId,verificationId:report.verificationId,
+                check:o.check,requirementIds:o.requirementIds,method:o.method});
+        }
+    }
+    return refs;
+}
+
+/** Keep recently unsuccessful interactions visible when repairing a later step in the same flow. */
+export function recentFailedSteps(history: any[], candidateId: string, contractDigest: string | undefined) {
+    const failures = [];
+    const seen = new Set<string>();
+    for (const entry of history.slice(-20).reverse()) {
+        const report = entry.result;
+        if (!report?.verificationId || !report.planRef || report.candidateId !== candidateId ||
+            report.contractDigest !== contractDigest) continue;
+        for (const check of report.observations ?? []) {
+            if (check.status !== 'FAIL' || check.verificationId !== report.verificationId ||
+                check.planDigest !== report.planDigest || check.candidateId !== candidateId ||
+                check.contractDigest !== contractDigest || !Array.isArray(check.observations)) continue;
+            const steps = check.observations.filter((s: any) => typeof s.action === 'string');
+            const index = steps.findIndex((s: any) => s.status === 'FAIL' || s.status === 'ERROR');
+            if (index < 0) continue;
+            const step = steps[index];
+            const key = JSON.stringify([check.check, step.action, step.selector, step.expected]);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            failures.push({planRef: report.planRef, verificationId: report.verificationId, check: check.check,
+                step: index + 1, action: step.action, selector: String(step.selector ?? '').slice(0, 150),
+                expected: String(step.expected ?? '').slice(0, 400), error: String(step.error ?? check.error).slice(0, 600),
+                precedingActions: steps.slice(Math.max(0, index - 4), index).map((s: any) =>
+                    ({action: s.action, selector: String(s.selector ?? '').slice(0, 100), value: String(s.value ?? '').slice(0, 100)}))});
+            if (failures.length === 6) return failures;
+        }
+    }
+    return failures;
+}

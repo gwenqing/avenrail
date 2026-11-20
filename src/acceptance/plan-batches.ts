@@ -11,10 +11,10 @@ export function applyPlanGroupSize(state:any,override:number|undefined,resuming:
  if(resuming&&next!==previous){state.limitChanges??=[];state.limitChanges.push({at:Date.now(),revision:state.revision,kind:'plan-group-size',previous,next,reason:'Explicit planning group override; requirements, history and total deadline preserved'});}
  state.limits.planGroupSize=next;
 }
-export async function buildBatchedPlan(input:{root:string;candidateId:string;environment:string;contract:AcceptanceContract;original:string;failedCheckIds:string[];groupSize?:number;review?:(plan:any)=>Promise<void>;generate:(contract:AcceptanceContract,feedback:string)=>Promise<any>}) {
+export async function buildBatchedPlan(input:{root:string;candidateId:string;environment:string;contract:AcceptanceContract;original:string;failedCheckIds:string[];rejectedPlanDigests?:string[];groupSize?:number;review?:(plan:any)=>Promise<void>;generate:(contract:AcceptanceContract,feedback:string)=>Promise<any>}) {
  const groupSize=input.groupSize??16;
  if(!Number.isInteger(groupSize)||groupSize<1||groupSize>16)throw Error('Invalid planning group size');
- const key=createHash('sha256').update(JSON.stringify([input.candidateId,input.environment,input.contract.digest,groupSize])).digest('hex');
+ const key=createHash('sha256').update(JSON.stringify([input.candidateId,input.environment,input.contract.digest,groupSize,...(input.rejectedPlanDigests??[])])).digest('hex');
  const base=path.join(input.root,'plan-batches',key);await fs.mkdir(base,{recursive:true});
  const groups:AcceptanceContract['requirements'][]=[];
  for(let offset=0;offset<input.contract.requirements.length;offset+=groupSize)groups.push(input.contract.requirements.slice(offset,offset+groupSize));
@@ -31,15 +31,31 @@ export async function buildBatchedPlan(input:{root:string;candidateId:string;env
    for(const id of selected)if(!covered.has(id))throw Error('Planning group missing requirement: '+id);
    await input.review?.(p);
   };
-  let feedback='';
-  if(plan)try{await validate(plan);}catch(error){feedback=String(error)+'\nRepair the cached checker without changing required business assertions. Previous draft: '+JSON.stringify(plan);plan=undefined;}
+  const feedbackFile=path.join(base,String(i)+'.feedback.json');
+  const saved=await fs.readFile(feedbackFile,'utf8').then(JSON.parse).catch(error=>{
+   if(error.code==='ENOENT')return null;
+   throw error;
+  });
+  // Older checkpoints contain only the validation message.
+  const reference='\nRead the rejected draft and its diagnostic for this planning group at '+feedbackFile+'. Correct the draft while preserving the registered requirements.';
+  let feedback=typeof saved==='string'?saved:saved?saved.error+reference:'';
+  const recordRejection=async(draft:unknown,error:unknown)=>{
+   const message=String(error);
+   await atomic(feedbackFile,{draft,error:message});
+   return message+reference;
+  };
+  if(plan)try{await validate(plan);}catch(error){feedback=await recordRejection(plan,error);plan=undefined;}
   if(!plan) {
    for(let attempt=0;attempt<2;attempt++){
     // Subset is generation context only. The full contract digest remains authoritative.
     plan=await input.generate({...input.contract,requirements:groups[i]},feedback);
-    try{await validate(plan);break;}catch(error){if(attempt)throw error;feedback=String(error)+'\nCorrect only this group, preserving the required behaviors. Previous draft: '+JSON.stringify(plan);}
+    try{await validate(plan);break;}catch(error){
+     feedback=await recordRejection(plan,error);
+     if(attempt)throw error;
+    }
    }
    await atomic(file,plan);
+   await fs.rm(feedbackFile,{force:true});
   }
   plans.push(plan);
  }
@@ -47,6 +63,11 @@ export async function buildBatchedPlan(input:{root:string;candidateId:string;env
   const prefix=groups.length===1?'':'g'+i+'-';
   return {...c,id:prefix+c.id,...(c.dependsOn===undefined?{}:{dependsOn:c.dependsOn.map((id:string)=>prefix+id)})};
  }))};
- validatePlan(combined,input.contract,input.original);
+ const digest=validatePlan(combined,input.contract,input.original);
+ if(input.rejectedPlanDigests?.includes(digest)){
+  // Discard only the generated drafts. Sealed plans and rejection evidence stay in the run.
+  await Promise.all(groups.map((_,i)=>fs.rm(path.join(base,String(i)+'.json'),{force:true})));
+  throw Error('Generated checks repeat a plan rejected for missing required evidence');
+ }
  return combined;
 }

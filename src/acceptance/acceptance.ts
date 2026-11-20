@@ -88,8 +88,19 @@ export function bindPlanSchema(base:any, contract:AcceptanceContract) {
   variant.properties.evidenceKind={type:'string',enum:[kind]};
   variant.properties.requirementIds={type:'array',items:{type:'string',enum:allowed}};
   variant.properties.sourceQuote={type:'string',description:'Copy one contiguous exact substring of the original request. Never concatenate nonadjacent clauses. For a grouped check a single relevant registered quote suffices; requirementIds bind all covered requirements. Valid registered examples: '+JSON.stringify(contract.requirements.filter(r=>r.evidenceKind===kind).map(r=>r.sourceQuote))};
-  variant.properties.method={type:'string',enum:kind==='semantic'?['semantic']:kind==='artifact'?['command']:['command','http','browser']};
-  return [variant];
+  // Describe the same service requirement that validatePlan enforces on submitted plans.
+  variant.properties.method={type:'string',enum:[kind==='semantic'?'semantic':'command']};
+  if(kind!=='behavior')return [variant];
+  const managed=structuredClone(variant);
+  managed.properties.method.enum=['http','browser'];
+  managed.properties.service=check.properties.service?.anyOf?.find((alternative:any)=>alternative.type==='object') ?? {type:'object'};
+  managed.properties.steps={...check.properties.steps,type:'array',minItems:1};
+  const fileService=check.properties.service?.anyOf?.find((alternative:any)=>alternative.properties?.file);
+  if(!fileService)return [variant,managed];
+  const offline=structuredClone(managed);
+  offline.properties.method.enum=['browser'];
+  offline.properties.service=fileService;
+  return [variant,managed,offline];
  })};
  return schema;
 }
@@ -133,9 +144,9 @@ export function bindDecisionSchema(base:any, original:string, previousQuotes:str
 /** These labels constrain admissible evidence, not the truth of arbitrary generated test code. */
 export function validatePlan(plan:any, contract:AcceptanceContract, original:string,partial=false):string {
  validateContract(contract, original);
- if (!record(plan) || plan.contractDigest !== contract.digest || !Array.isArray(plan.checks) || !plan.checks.length || plan.checks.length > 256) {
-  throw Error('Verification plan is missing or bound to another acceptance contract');
- }
+ if (!record(plan))throw Error('Verification plan must be an object');
+ if (plan.contractDigest !== contract.digest)throw Error('Verification plan is bound to another acceptance contract: expected contractDigest '+contract.digest+', received '+JSON.stringify(plan.contractDigest));
+ if (!Array.isArray(plan.checks) || !plan.checks.length || plan.checks.length > 256)throw Error('Verification plan must contain between 1 and 256 checks');
  const known = new Map(contract.requirements.map(r => [r.id,r]));
  const covered = new Set<string>(), checks = new Set<string>();
  for (const c of plan.checks) {
@@ -164,8 +175,10 @@ export function validatePlan(plan:any, contract:AcceptanceContract, original:str
   if (c.method === 'command' && (!Array.isArray(c.argv) || !c.argv.length || c.argv.some((a:any)=>typeof a !== 'string') ||
       !Number.isInteger(c.expectedExit) || typeof c.expectedStdout !== 'string')) throw Error('Invalid command assertion: '+c.id);
   if ((c.method === 'http' || c.method === 'browser') && (!record(c.service) || !Array.isArray(c.steps) || !c.steps.length)) {
-   throw Error('Web evidence needs actual service interactions: '+c.id);
+   throw Error('Web evidence needs actual service interactions: '+c.id+'. '+(!record(c.service)?'Provide service={argv,readyPath,readyStatus,timeoutMs} to launch the managed service. ':'')+(!Array.isArray(c.steps)||!c.steps.length?'Provide nonempty executable steps.':''));
   }
+  if(record(c.service)&&Object.hasOwn(c.service,'file')&&(c.method!=='browser'||!text(c.service.file)||Object.keys(c.service).length!==1))
+   throw Error('Offline file checks require a browser and a single candidate-relative entry file');
   for (const id of c.requirementIds) {
    const r = known.get(id);
    if (!r || r.evidenceKind !== c.evidenceKind) throw Error('Evidence does not satisfy registered requirement: '+id+'; expected '+(r?.evidenceKind??'a registered ID')+', received '+c.evidenceKind+' in check '+c.id);
