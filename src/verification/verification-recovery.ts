@@ -11,7 +11,7 @@ async function readJson(file: string) {
     }
 }
 
-const instruction = diagnosisPolicy+' Diagnose the recorded failures using their raw evidence. Preserve required business assertions. Only correct a checker when the evidence shows it is invalid. Blocked checks did not execute.';
+const instruction = diagnosisPolicy+' Diagnose the recorded failures using their raw evidence. Preserve required business assertions. For browser failures distinguish the last observed product state from an input that was merely sent. Identify the first unproven transition. Before delegating a product change, bind the failed expectation to the original requirement and establish its preconditions. Do not add state changes which the requirement does not specify. Only correct a checker when the evidence shows it is invalid. Blocked checks did not execute.';
 
 /** Rebuild retry input from the atomic per-attempt evidence, including incomplete attempts. */
 export async function readVerificationFailures(root: string, candidateId: string, contractDigest: string) {
@@ -82,7 +82,18 @@ export async function readVerificationFailures(root: string, candidateId: string
 function summarize(observation: any, evidenceRef: string, planRef?: string) {
     const failedObservations = Array.isArray(observation.observations)
         ? observation.observations.filter((entry:any)=>entry?.status==='FAIL' || entry?.status==='ERROR') : [];
+    const steps=(Array.isArray(observation.observations)?observation.observations:[]).filter((entry:any)=>typeof entry?.action==='string');
+    const failedIndex=steps.findIndex((entry:any)=>entry.status==='FAIL'||entry.status==='ERROR');
+    const lastSuccess=failedIndex>0?steps[failedIndex-1]:undefined;
     return {
+        browserFailureWindow:observation.method==='browser'&&failedIndex>=0?
+            steps.slice(Math.max(0,failedIndex-5),failedIndex+1).map((step:any)=>({
+                action:step.action, selector:String(step.selector??'').slice(0,200),
+                value:String(step.value??'').slice(0,400),expected:String(step.expected??'').slice(0,400),
+                observed:JSON.stringify(step.actual??null).slice(0,400),
+            })):undefined,
+        lastSuccessfulStep:lastSuccess?{action:lastSuccess.action,selector:lastSuccess.selector,
+            value:lastSuccess.value,actual:JSON.stringify(lastSuccess.actual??null).slice(0,500)}:undefined,
         pageErrors: Array.isArray(observation.observations) ? observation.observations.find((entry:any) =>
             Array.isArray(entry.pageErrors) && entry.pageErrors.length)?.pageErrors : undefined,
         failedObservations: failedObservations.length ? failedObservations : undefined,

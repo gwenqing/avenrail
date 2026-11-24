@@ -1,5 +1,6 @@
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
+import {liveHandoff} from './supervisor-live.js';
 import {runNext,type RunNextInput} from './next.js';
 import {atomic} from './run.js';
 import {writeFileSync,renameSync} from 'node:fs';
@@ -11,6 +12,15 @@ try {
         const file=path.join(directory,'recorded.json');
         writeFileSync(file+'.tmp',JSON.stringify({id}),{mode:0o600,flag:'wx'});renameSync(file+'.tmp',file);
     };
+    const live=await fs.readFile(path.join(directory,'live-enabled'),'utf8').catch(error=>{
+        if(error.code==='ENOENT')return undefined;
+        throw error;
+    });
+    if(live!==undefined){
+        const heartbeatMs=Number(live);
+        if(!Number.isFinite(heartbeatMs)||heartbeatMs<=0)throw Error('Invalid supervisor heartbeat interval');
+        input.onHandoff=liveHandoff(directory,heartbeatMs);
+    }
     const result=await runNext(input);
     await atomic(path.join(directory,'result.json'),{id:result.id,status:result.status,stopConfirmed:result.stopConfirmed});
     process.exitCode=result.status==='SUCCESS'?0:3;

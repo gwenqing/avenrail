@@ -8,7 +8,15 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Install Docker Desktop and select Linux containers first.' }
-$dockerArgs = @('run', '--rm', '--init', '--mount', "type=volume,source=$StateVolume,target=/state", '--mount', "type=volume,source=$AuthVolume,target=/home/node/.codex")
+$seccomp = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../runtime/docker-seccomp.json')).Path
+$dockerArgs = @(
+  'run', '--rm', '--init',
+  '--cap-drop', 'ALL',
+  '--security-opt', 'no-new-privileges',
+  '--security-opt', "seccomp=$seccomp",
+  '--mount', "type=volume,source=$StateVolume,target=/state",
+  '--mount', "type=volume,source=$AuthVolume,target=/home/node/.codex"
+)
 if ($ProjectPath) {
   $resolved = (Resolve-Path -LiteralPath $ProjectPath).Path
   if ($resolved.Contains(',')) { throw 'Project path must not contain a comma.' }

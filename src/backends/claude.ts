@@ -58,7 +58,7 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
     if(!toolWork)throw Error('Read-only Claude role needs an authorized scratch');
     const createRunner=dependencies.createRunner??((signal,onStop)=>{
       const native=commandRunner({work:toolWork,taskEnvironment:input.taskEnvironment,readRoots:[input.work,...input.readRoots??[]],
-        writeRoots:input.sandbox==='read-only'?[toolWork]:[input.work],denyRoots:[configFile,settingsFile],
+        writeRoots:input.sandbox==='read-only'?[toolWork]:[...new Set([input.work,toolWork])],denyRoots:[configFile,settingsFile],
         logDir:path.join(input.dir,'tool-commands'),deadline:()=>input.deadline,signal,onStop});
       return request=>native({...request,network:input.dependencyNetwork?(input.loopback?'task':'dependencies'):input.loopback?'loopback':'none'});
     });

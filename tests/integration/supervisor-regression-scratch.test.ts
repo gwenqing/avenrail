@@ -51,5 +51,6 @@ test('CLI emits lifecycle progress on stderr and keeps stdout as one final JSON 
  const events=result.stderr.trim().split('\n').map(line=>JSON.parse(line));
  assert.ok(events.length>=2);assert.ok(events.every(e=>e.type==='progress'));
  assert.equal(events.at(-1).status,'DEADLINE');assert.equal(events.at(-1).phase,'stopped');
- assert.ok(events.every(e=>e.runId===output.supervision.runId));
+ assert.ok(events.every(e=>e.runId===output.id));
+ assert.equal(JSON.parse(await fs.readFile(output.evidence.supervision,'utf8')).status,'DEADLINE');
 });

@@ -1,4 +1,5 @@
 import {modelConnection,type ModelConnection} from '../backends/model-connection.js';
+import {resolveCoverageQuotes} from '../acceptance/acceptance.js';
 import path from 'node:path';
 import {promises as fs} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
@@ -22,7 +23,7 @@ function budget(n:any,min:number){
 export function parseRolePolicy(p:any):Policy{
     keys(p,['version','independentReview','independentRepairReview','maxCalls','maxSwitches','maxCostUsd','roles','allow','connections']);
     if(p.version!==1||typeof p.independentReview!=='boolean'||typeof p.independentRepairReview!=='boolean')throw Error('Invalid role policy version or independence settings');
-    keys(p.roles,[...groups,...overrides]);keys(p.allow,['codex','claude']);
+    keys(p.roles,[...groups,...overrides]);keys(p.allow,['codex','claude','opencode','codebuddy']);
     if(p.maxCostUsd!==undefined&&(!Number.isFinite(p.maxCostUsd)||p.maxCostUsd/p.maxCalls<=0))throw Error('Invalid USD budget');
     const connections:Record<string,ModelConnection>=Object.create(null);
     if(p.connections!==undefined){
@@ -43,7 +44,7 @@ export function parseRolePolicy(p:any):Policy{
         if(new Set(roles[key].map(b=>b.backend)).size!==bindings.length)throw Error('Duplicate provider in '+key);
     }
     const allow:Policy['allow']={};
-    for(const provider of ['codex','claude'] as const){
+    for(const provider of ['codex','claude','opencode','codebuddy'] as const){
         const list=p.allow[provider];if(list===undefined)continue;
         if(!Array.isArray(list)||list.some(s=>!scopes.includes(s)))throw Error('Invalid provider data scope');
         allow[provider]=scopes.filter(s=>list.includes(s));
@@ -81,7 +82,7 @@ export function routeBinding(r:Router,kind:string,options:{environment?:boolean;
     }
     throw Error('ROLE_ROUTE_BLOCKED: no authorized independent binding for '+kind);
 }
-function defaultProvider(backend:BackendId){return backend==='codex'?'openai':'anthropic';}
+function defaultProvider(backend:BackendId){return (backend==='opencode'||backend==='codebuddy')?'deepseek':backend==='codex'?'openai':'anthropic';}
 export function recordWriter(r:Router,receipt:{backend:BackendId;provider?:string}){
     if(!r.writers.includes(receipt.backend))r.writers.push(receipt.backend);
     r.writerProviders??=[];
@@ -110,7 +111,7 @@ export function rememberRejection(r:Router,candidateId:string,callId:string){
 export function serviceFault(category:unknown){return category==='NETWORK'||category==='QUOTA';}
 // A stopped process can already have performed writes outside the source manifest.
 export function writerDidNotAct(result:any){
-    return result.stopConfirmed===true&&(result.backend==='claude'
+    return result.stopConfirmed===true&&((result.backend==='claude'||result.backend==='opencode'||result.backend==='codebuddy')
         ?result.tools?.healthy===true&&result.tools?.confirmed===true&&result.tools?.toolCalls===0
         :result.noNativeAction===true);
 }
@@ -168,7 +169,7 @@ export async function verifyReviewReceipt(state:any,review:unknown){
     const directory=path.join(state.root,'calls',(index+1)+'-coverage');
     if(call.dir!==directory)throw Error('Invalid coverage receipt path');
     const onDisk=JSON.parse(await fs.readFile(path.join(directory,'route.json'),'utf8'));
-    const claimed=JSON.parse(call.outputMessage);
+    const claimed=resolveCoverageQuotes(JSON.parse(call.outputMessage),state.acceptanceContract);
     if(JSON.stringify(onDisk)!==JSON.stringify(route)||JSON.stringify(review)!==JSON.stringify(claimed))
         throw Error('Coverage verdict differs from recorded role output');
     return route;

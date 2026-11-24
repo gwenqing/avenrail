@@ -1,5 +1,5 @@
 /** Agent protocol and tool isolation are separate boundaries. A GENERATED call is not task SUCCESS. */
-export type BackendId = 'codex'|'claude';
+export type BackendId = 'codex'|'claude'|'opencode'|'codebuddy';
 export type NativeRequest = {
   work:string;dir:string;prompt:string;threadId?:string;deadline:number;signal:AbortSignal;model?:string;
   connection?:import('./model-connection.js').ModelConnection;
@@ -14,7 +14,7 @@ export type NativeResult = {
 };
 export interface AgentBackend {id:BackendId;execute(request:NativeRequest):Promise<NativeResult>}
 export function backendId(value:unknown):BackendId {
-  if (value !== 'codex' && value !== 'claude') throw Error('Unsupported executor: '+String(value));
+  if (value !== 'codex' && value !== 'claude' && value !== 'opencode' && value !== 'codebuddy') throw Error('Unsupported executor: '+String(value));
   return value;
 }
 export function modelId(value: unknown): string {

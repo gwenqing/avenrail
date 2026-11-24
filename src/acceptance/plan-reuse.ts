@@ -27,16 +27,32 @@ export function reusePlanSchema(base:any) {
 export function planEnvironment(productVersion:string, isolation:string, backend:string):string {
   return sha(JSON.stringify({protocol:1,productVersion,isolation,backend,node:process.version,executable:process.execPath}));
 }
+/** Prior run-owned paths do not identify stable inputs in a fresh execution or verifier scratch. */
+export function planReuseBlockers(checks:unknown,ephemeralRoots:readonly string[]) {
+  const definition=JSON.stringify(checks);
+  return ephemeralRoots.filter(root=>definition.includes(root)).map(()=> 'Plan references a run-owned absolute path; regenerate candidate-relative checks');
+}
+/** Same-candidate drafts may only cite files readable in that snapshot. */
+export function readablePlanSources(plan:any,files:Record<string,string>) {
+  const refs=[...new Set<string>(plan.checks.flatMap((c:any)=>c.sourceRefs.map((s:string)=>s.replace(/^project\//,'').replace(/:\d+(?:-\d+)?$/,''))))];
+  if(!Array.isArray(plan.reuseGuards)||[...refs,...plan.reuseGuards].some(f=>typeof f!=='string'||!Object.hasOwn(files,f)))return;
+  return refs;
+}
+export function validatePlanReuseGuards(value:unknown,files:Record<string,string>) {
+  if(value!==undefined&&!Array.isArray(value))throw Error('Invalid reuse guards');
+  const explicit=[...new Set<string>((value??[] as unknown[]).map(relativeFile))].sort();
+  for(const file of explicit)if(!Object.hasOwn(files,file))
+    throw Error('Missing plan reuse guard: '+file+'. Use existing candidate-relative file paths or an empty array.');
+  return explicit;
+}
 export function recordReusablePlan(input:{plan:any;sealedBytes:string;files:Record<string,string>;contract:AcceptanceContract;original:string;candidateId:string;verificationId:string;environment:string;ephemeralRoots?:string[]}):ReusablePlan {
   const {plan,files}=input;
-  if (plan.reuseGuards!==undefined && !Array.isArray(plan.reuseGuards)) throw Error('Invalid reuse guards');
-  const explicitGuards=[...new Set<string>((plan.reuseGuards??[]).map(relativeFile))].sort();
+  const explicitGuards=validatePlanReuseGuards(plan.reuseGuards,files);
   const sourcePaths=[...new Set<string>(plan.checks.flatMap((c:any)=>(c.sourceRefs??[])
     .filter((s:any)=>typeof s==='string').map((s:string)=>s.replace(/^project\//,'').replace(/:\d+(?:-\d+)?$/,''))))]
     .filter(f=>Object.hasOwn(files,f)).sort();
   // A plan that names an old candidate/workspace must never be rebound to new code.
-  const definition=JSON.stringify(plan.checks);
-  const reuseBlockers=(input.ephemeralRoots??[]).filter(root=>definition.includes(root)).map(()=> 'Plan references a run-owned absolute path; regenerate candidate-relative checks');
+  const reuseBlockers=planReuseBlockers(plan.checks,input.ephemeralRoots??[]);
   return {verificationId:input.verificationId,candidateId:input.candidateId,contractDigest:input.contract.digest,
     planDigest:validatePlan(plan,input.contract,input.original),fileDigest:sha(input.sealedBytes),environment:input.environment,
     reusable:reuseBlockers.length===0,reuseBlockers,guardFiles:guards(files,explicitGuards),explicitGuards,sourcePaths};

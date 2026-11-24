@@ -4,7 +4,11 @@ import {commandRunner} from './command-runner.js';
 import {fileManifest,sameFiles} from '../workspace/project.js';
 
 type DependencyInput={project:string;work:string;logDir:string;allowDownloads:boolean;deadline:()=>number;signal:AbortSignal;onStop:(v:boolean)=>void};
-export class DependencyPreparationError extends Error {}
+export type DependencyFailure={command:'npm-ci';code:'ENOTCACHED';stderrFile:string};
+export class DependencyPreparationError extends Error {
+ readonly dependencyFailure?:DependencyFailure;
+ constructor(message:string,dependencyFailure?:DependencyFailure){super(message);this.dependencyFailure=dependencyFailure;}
+}
 /** Implementation must be able to repair an absent or invalid lockfile. Verification remains strict. */
 export async function prepareExecutorDependencies(input:DependencyInput & {isStopped:()=>boolean}) {
  try{return await prepareDependencies(input);}
@@ -13,6 +17,9 @@ export async function prepareExecutorDependencies(input:DependencyInput & {isSto
   return {status:'REPAIR_NEEDED',error:String(error),instruction:'Dependency preparation failed. Repair the project dependency declarations/lockfile and install reproducibly before implementing or testing. This is not acceptance evidence; independent verification will require successful preparation from the lockfiles.'};
  }
 }
+export function pythonLockRoots(files:Record<string,string>){
+ return ['','backend'].filter(dir=>Object.hasOwn(files,path.join(dir,'uv.lock')));
+}
 export async function prepareDependencies(input:DependencyInput) {
  const before=await fileManifest(input.project);
  const run=commandRunner({work:input.work,logDir:input.logDir,deadline:input.deadline,signal:input.signal,onStop:input.onStop});
@@ -20,9 +27,12 @@ export async function prepareDependencies(input:DependencyInput) {
  const receipts:{source:string;stdoutFile?:string;stderrFile?:string}[]=[];
  const timeout=()=>Math.min(300000,input.deadline()-Date.now());
  const assertReady=(source:string,result:Awaited<ReturnType<typeof run>>)=>{
-  if(result.timedOut||result.exit.code!==0)
+  if(result.timedOut||result.exit.code!==0){
+   const offlineMiss=source==='npm-ci'&&!input.allowDownloads&&!result.timedOut&&result.stderrFile&&
+    /^npm (?:error|ERR!) code ENOTCACHED\s*$/im.test(result.stderr);
    throw new DependencyPreparationError(source+' failed'+(input.allowDownloads?'':' (offline)')+
-    ': '+result.stderr.slice(0,3000)+' Evidence: '+result.stderrFile);
+    ': '+result.stderr.slice(0,3000)+' Evidence: '+result.stderrFile,offlineMiss?{command:'npm-ci',code:'ENOTCACHED',stderrFile:result.stderrFile!}:undefined);
+  }
   receipts.push({source,stdoutFile:result.stdoutFile,stderrFile:result.stderrFile});
  };
  if(pkg&&Object.keys({...pkg.dependencies,...pkg.devDependencies}).length){
@@ -32,7 +42,7 @@ export async function prepareDependencies(input:DependencyInput) {
    network:input.allowDownloads?'dependencies':'none',timeoutMs:timeout()}));
  }
  // Support a root Python project or the conventional backend of a split application.
- const pythonProjects=['','backend'].filter(dir=>Object.hasOwn(before,path.join(dir,'uv.lock')));
+ const pythonProjects=pythonLockRoots(before);
  if(pythonProjects.length>1)throw new DependencyPreparationError('Use one uv workspace lock for Python dependency preparation');
  for(const dir of pythonProjects){
   if(!Object.hasOwn(before,path.join(dir,'pyproject.toml')))throw new DependencyPreparationError('uv.lock requires its corresponding pyproject.toml');

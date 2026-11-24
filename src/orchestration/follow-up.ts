@@ -2,7 +2,7 @@
  * They save scheduling round trips; none of them can certify acceptance.
  */
 export type FollowUp = 'return' | 'verify' | 'verify-and-finalize' | 'finalize';
-export const followUpSchema = {enum:['return','verify','verify-and-finalize','finalize']};
+export const followUpSchema = {type:'string',enum:['return','verify','verify-and-finalize','finalize']};
 export type FollowUpTicket = {
   expectedRevision:number; controllerRevision:number; contractDigest:string;
   candidateId:string; verificationId:string; kind:'verify'|'finalize';

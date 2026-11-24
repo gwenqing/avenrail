@@ -76,6 +76,41 @@ test('successful tools cannot keep supervisor diagnosis alive beyond its indepen
 test('native auth failure is preserved without a transport retry',{timeout:15000},async t=>{
  const r=await nativeFixture(t,'auth');assert.equal(r.count,1);assert.match(r.result.error,/AUTH/);
 });
+test('an exhausted TLS reconnect reports a stopped network failure long before the role deadline',{timeout:50000},async t=>{
+ const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-native-tls-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const cli=path.join(root,'native-fixture'),dir=path.join(root,'call'),driver=path.join(root,'driver.mjs');
+ await fs.copyFile(path.join(canonicalRuntime,'tests/fixtures/supervisor-native-stall.mjs'),cli);
+ await fs.chmod(cli,0o700);
+ await fs.writeFile(driver,`
+import {getBackend} from ${JSON.stringify(new URL('../../src/backends/backend.ts',import.meta.url).href)};
+import {roleRecoveryIssue} from ${JSON.stringify(new URL('../../src/orchestration/supervisor-live.ts',import.meta.url).href)};
+const started=Date.now();
+const cancellation=new AbortController();
+const fallback=setTimeout(()=>cancellation.abort(),46000);
+process.once('SIGTERM',()=>cancellation.abort());
+const result=await getBackend('codex').execute({work:${JSON.stringify(root)},dir:${JSON.stringify(dir)},
+ prompt:'fixture',model:'fixture',sandbox:'workspace-write',deadline:started+600000,signal:cancellation.signal});
+clearTimeout(fallback);
+const issue=roleRecoveryIssue({candidateId:'fixture-candidate'},{...result,dir:${JSON.stringify(dir)},role:'executor'},result.failure?.category,'reconcile');
+console.log(JSON.stringify({result,issue,elapsed:Date.now()-started}));
+`);
+ const child=spawn(process.execPath,['--import',path.join(canonicalRuntime,'node_modules/tsx/dist/loader.mjs'),driver],{
+  cwd:root,env:{...process.env,AVENRAIL_CODEX_PATH:cli,AVENRAIL_FIXTURE_HOME:root,AVENRAIL_FIXTURE_MODE:'tls-exhausted'},stdio:['ignore','pipe','pipe']});
+ t.after(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();});
+ let out='',err='';child.stdout.on('data',b=>out+=b);child.stderr.on('data',b=>err+=b);
+ const code=await new Promise<number|null>((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
+ assert.equal(code,0,err);
+ const {result,issue,elapsed}=JSON.parse(out);
+ assert.equal(result.status,'BLOCKED');assert.equal(result.stopConfirmed,true);
+ assert.equal(result.failure.category,'NETWORK');assert.equal(result.failure.code,'RECONNECT_EXHAUSTED');
+ assert.ok(elapsed>=30_000&&elapsed<45_000,String(elapsed));
+ assert.equal(JSON.parse(issue.detail).failureCode,'RECONNECT_EXHAUSTED');
+ assert.equal(result.noNativeAction,false);
+ assert.equal(await fs.readFile(path.join(root,'index.html'),'utf8'),'partial output');
+ assert.equal(await fs.readFile(path.join(root,'count'),'utf8'),'1');
+ assert.throws(()=>process.kill(result.pid,0),/ESRCH/);
+});
 test('task deadline wins over a supervisor retry',{timeout:15000},async t=>{
  const r=await nativeFixture(t,'tools',false,1400);assert.equal(r.count,1);assert.match(r.result.error,/task-deadline/);
 });
@@ -120,6 +155,7 @@ console.log(JSON.stringify({status:result.status,phase:result.supervision.phase,
  const child=spawn(process.execPath,['--import',path.join(canonicalRuntime,'node_modules/tsx/dist/loader.mjs'),driver],{cwd:root,env:{...process.env,AVENRAIL_CODEX_PATH:cli,AVENRAIL_FIXTURE_HOME:root,AVENRAIL_FIXTURE_MODE:'resume'},stdio:['ignore','pipe','pipe']});
  let out='',err='';child.stdout.on('data',b=>out+=b);child.stderr.on('data',b=>err+=b);
  const code=await new Promise<number|null>((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});assert.equal(code,0,err);
- const result=JSON.parse(out.trim());assert.equal(result.status,'NEEDS_ATTENTION',out);assert.equal(result.phase,'no-new-evidence',out);assert.equal(result.attempts,3);
- for(let i=1;i<=3;i++){const pid=Number(await fs.readFile(path.join(root,'pid-'+i),'utf8'));assert.throws(()=>process.kill(pid,0),/ESRCH/);}
+ const result=JSON.parse(out.trim());assert.equal(result.status,'NEEDS_ATTENTION',out);assert.equal(result.phase,'no-new-evidence',out);assert.equal(result.attempts,2);
+ assert.equal(await fs.readFile(path.join(root,'count'),'utf8'),'1','the repeated worker failure must not start a second diagnosis');
+ const pid=Number(await fs.readFile(path.join(root,'pid-1'),'utf8'));assert.throws(()=>process.kill(pid,0),/ESRCH/);
 });

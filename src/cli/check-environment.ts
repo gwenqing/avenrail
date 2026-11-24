@@ -1,3 +1,5 @@
+import {codeBuddyPath,codeBuddyVersion} from '../backends/codebuddy.js';
+import {openCodePath,openCodeVersion} from '../backends/opencode.js';
 import { constants, promises as fs } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -9,10 +11,10 @@ import { checkControlLocation } from '../workspace/workspace.js';
 
 export async function checkEnvironment(executor: BackendId, data: string) {
   const checks = [];
-  for (const [id, executable] of [['git','git'], ['python',pythonPath], [executor,executor === 'claude' ? claudePath : codexPath]]) {
+  for (const [id, executable] of [['git','git'], ['python',pythonPath], [executor,executor === 'codebuddy' ? codeBuddyPath() : executor === 'opencode' ? openCodePath() : executor === 'claude' ? claudePath : codexPath]]) {
     const result = spawnSync(executable, ['--version'], {encoding:'utf8', timeout:5000, maxBuffer:65536});
     const version = (result.stdout || result.stderr || '').trim().split('\n')[0];
-    const compatible = (id !== 'claude' || supportedClaudeVersion(version)) &&
+    const compatible = (id !== 'codebuddy' || version === codeBuddyVersion) && (id !== 'opencode' || version === openCodeVersion) && (id !== 'claude' || supportedClaudeVersion(version)) &&
       (id !== 'python' || /^Python 3\./.test(version));
     const ok = result.status === 0 && compatible;
     checks.push({id, ok, version: result.status === 0 ? version : null, executable,

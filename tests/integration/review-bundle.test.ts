@@ -38,6 +38,11 @@ test('portable review survives relocation and shards large observations, detects
     assert.ok((await fs.stat(path.join(moved,name))).size<8192,name);
   assert.deepEqual((await readDeliveryReport(moved)).verification,verification);
   assert.equal(await fs.readFile(path.join(moved,'review/evidence/1-stdout.log'),'utf8'),'saved');
+  const entry=path.join(moved,'source/index.html'),mode=(await fs.stat(entry)).mode&0o777;
+  await fs.chmod(entry,mode^0o100);
+  await assert.rejects(loadReview(moved),/Candidate source changed: index.html/);
+  await fs.chmod(entry,mode);
+  await loadReview(moved);
   for(const name of ['source/index.html','review/plan.json','review/evidence/1-stdout.log']){
     const file=path.join(moved,name),before=await fs.readFile(file);
     await fs.appendFile(file,'changed');await assert.rejects(loadReview(moved));await fs.writeFile(file,before);

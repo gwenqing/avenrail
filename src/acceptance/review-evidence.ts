@@ -1,3 +1,25 @@
+import {randomUUID} from 'node:crypto';
+import {promises as fs} from 'node:fs';
+import path from 'node:path';
+import {atomic} from '../orchestration/run.js';
+
+/** Split the current executed evidence by check. The receipt identifies this read-only index, not a verdict. */
+export async function writeCoverageInputs(dir:string, plan:any, report:any) {
+    const readReceipt = randomUUID();
+    const folder = await fs.mkdtemp(path.join(dir, 'review-input-'));
+    const definitions = new Map(plan.checks.map((check:any) => [check.id, check]));
+    const checks = [];
+    for (const [i, observation] of report.observations.entries()) {
+        const file = path.join(folder, String(i + 1) + '.json');
+        await atomic(file, {definition: definitions.get(observation.check) ?? null, observation});
+        checks.push({check:observation.check, requirementIds:observation.requirementIds, file});
+    }
+    const indexFile = path.join(folder, 'index.json');
+    const {candidateId, contractDigest, verificationId, planDigest} = report;
+    await atomic(indexFile, {candidateId, contractDigest, verificationId, planDigest, readReceipt, checks});
+    return {indexFile, readReceipt};
+}
+
 /** A prompt index, never a substitute for the recorded evidence used at the gate. */
 export function reviewObservationIndex(observations: any[]) {
     return observations.map(o => ({

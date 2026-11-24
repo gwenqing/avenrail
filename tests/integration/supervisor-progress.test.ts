@@ -123,3 +123,35 @@ test('real worker completing tools keeps progressing beyond the stall interval a
 test('cancellation still stops owned processes without mislabeling it as a progress stall',{timeout:15000},async t=>{
  const result=await workerFixture(t,'cancel');assert.equal(result.stalled,false);assert.equal(result.progress.stalled,false);
 });
+
+
+test('only an observed change of failing transition extends the outcome watchdog',()=>{
+ let now=0;const p=new SupervisorProgress(()=>now);
+ const report=(key:string,expected:string)=>[{check:'board',status:'FAIL',candidateId:'c',contractDigest:'d',
+  requirementIds:['r'],method:'browser',evidenceKind:'behavior',observations:[
+   {action:'press',selector:'#board',value:key,url:'file:///index.html'},{action:'assertCount',selector:'.piece',expected,status:'FAIL'}]}];
+ p.observations('1',report('ArrowLeft','2'));
+ now=100;p.observations('2',report('ArrowLeft','3'));assert.equal(p.snapshot(1000).outcomeIdleMs,100);
+ now=150;p.observations('3',report('ArrowUp','3'));assert.equal(p.snapshot(1000).outcomeIdleMs,0);
+});
+
+test('a bounded role with no new outcome raises a warning within its own allowance despite tool activity',()=>{
+ let now=0;const p=new SupervisorProgress(()=>now);
+ const s={stopConfirmed:false,activity:{phase:'coverage',call:3,startedAt:1000,deadline:1300},candidateId:'fixed'};
+ p.state(s);
+ now=149;p.event(command('read source'));assert.equal(p.snapshot(900).roleOutcomeWarning,false);
+ now=150;p.event(command('read more source'));p.state(s);assert.equal(p.snapshot(900).roleOutcomeWarning,true);
+ assert.equal(p.snapshot(900).stalled,false);
+ p.observations('v',[{candidateId:'fixed',contractDigest:'c',check:'row',requirementIds:['r'],status:'PASS'}]);
+ assert.equal(p.snapshot(900).roleOutcomeWarning,false);
+ p.state({...s,stopConfirmed:true});now=400;assert.equal(p.snapshot(900).roleOutcomeWarning,false);
+});
+
+test('resume reports the current role and leaves a stopped verifier in history',()=>{
+ const progress=new SupervisorProgress();
+ progress.activeCall('7-verifier');
+ progress.state({status:'RUNNING',stopConfirmed:true,pendingRoleReview:7,activity:{phase:'BLOCKED'}});
+ assert.equal(progress.snapshot(1000).activeCall,null);
+ progress.state({status:'RUNNING',stopConfirmed:false,activity:{phase:'controller',call:8}});
+ assert.equal(progress.snapshot(1000).activeCall,'8-controller');
+});

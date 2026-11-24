@@ -2,7 +2,11 @@
 
 Avenrail 的产品边界是 CLI 执行端。未来链路为：B/S 管理端 → 调度执行容器 → Avenrail CLI → 状态、证据与交付物。管理网页与任务管理 HTTP API 不内置于 CLI；具体边界及容器适配缺口见 [执行端边界](decisions/cli-worker-boundary.md)。
 
-命令入口 `src/cli/cli.ts` 解析任务与恢复参数。`orchestration/next.ts` 负责目标、阶段、委派、验收与最终交付的循环，`orchestration/supervisor.ts` 负责外层监督与恢复。监督器工作进程从 `src/orchestration/supervisor-worker.ts` 启动。
+命令入口 `src/cli/cli.ts` 解析任务与恢复参数。`orchestration/next.ts` 负责目标、阶段、委派、验收与最终交付的循环，`orchestration/supervisor.ts` 负责外层监督与恢复。实现与验收工作进程从 `src/orchestration/supervisor-worker.ts` 启动。
+
+普通 `run` 和 `resume` 为单项任务启动独立托管进程（`src/orchestration/supervisor-host.ts`）。它持有该任务的租约，监督进程异常退出时，以同一任务编号和原截止时间重新取得监督锁，核实旧进程已经清理后接续执行。CLI 客户端意外断开后，托管进程继续工作。显式中断信号会传递给任务。若客户端仍在，托管进程自身崩溃也可重新启动。整台宿主或容器关停后，由调用方在原持久化目录发起 `resume`。
+
+已确认停止并等待外部输入的任务会显示 `NEEDS_INPUT / waiting-input`。使用 `observe` 在同一任务编号提交补充说明即可唤醒任务。等待业务答复期间不会调用模型。已由原生调用确认的暂时性额度或网络故障按退避间隔重新检查，预算和截止时间继续生效。最终覆盖审查中断时，只有经进程清理确认、绑定同一源码、契约、封存计划和报告的成功检查可以沿用；未完成的复核仍须执行。
 
 `agents/` 准备角色调用和实施交接，`backends/` 适配 Codex、Claude、会话和工具协议。`acceptance/` 管理需求契约、完整范围、计划语法与预检、覆盖审查及证据绑定。`verification/` 独立执行命令、HTTP 和浏览器验收，并保留失败原因。
 

@@ -1,3 +1,4 @@
+import {registeredRequirementSubset} from './requirement-selection.js';
 import {assertPlanPreflight} from './plan-preflight.js';
 import {failureDiagnosis} from '../orchestration/failure-diagnosis.js';
 import {createHash} from 'node:crypto';
@@ -14,9 +15,11 @@ const digest = (value:unknown) => createHash('sha256').update(JSON.stringify(val
 const record = (value:any):value is Record<string,any> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value:any):value is string => typeof value === 'string' && value.trim().length > 0;
 const ids = (value:any):value is string[] => Array.isArray(value) && value.length > 0 && value.every(text) && new Set(value).size === value.length;
+export const acceptanceEntryPoints='Exercise requested behavior through the public entry point used by its user. Documentation can identify that entry point. Exercise a test suite, tool or documented workflow as a deliverable when the original request requires it, including preservation of an existing interface. Candidate-authored development checks and their dependencies are optional investigation aids. Use one when needed to obtain an independent observation of a requested outcome. The CLI retains the sealed plan and evidence for replay.';
+
 export const requirementSchema = {
  type:'object', additionalProperties:false, required:['id','text','sourceQuote','evidenceKind'],
- properties:{id:{type:'string'},text:{type:'string'},sourceQuote:{type:'string'},evidenceKind:{enum:kinds}}
+ properties:{id:{type:'string'},text:{type:'string'},sourceQuote:{type:'string'},evidenceKind:{type:'string',enum:kinds}}
 };
 
 function requirements(value:unknown, original:string):Requirement[] {
@@ -71,7 +74,7 @@ export function acceptancePlanSchema(base:any) {
  check.properties.sourceRefs={type:'array',minItems:1,uniqueItems:true,items:{type:'string',minLength:1}};
  check.required.push('requirementIds','evidenceKind','assertion');
  Object.assign(check.properties, {
-  requirementIds:{type:'array',items:{type:'string'}}, evidenceKind:{enum:kinds},
+  requirementIds:{type:'array',items:{type:'string'}}, evidenceKind:{type:'string',enum:kinds},
   assertion:{type:'object',additionalProperties:false,required:['subject','exercise','expected'],properties:{subject:{type:'string'},exercise:{type:'string'},expected:{type:'string'}}}
  });
  return schema;
@@ -113,15 +116,38 @@ export function coverageCheckBindings(contract:AcceptanceContract,plan:any):Reco
   return [requirement.id,allowed];
  }));
 }
+const unsupportedLiteral=(value:string)=>/["\u0000-\u001f]/.test(value);
+export function citationField(choices:string[]){
+ if(choices.some(unsupportedLiteral))
+  return {type:'string',description:'Copy an exact quotation from the original evidence. Choices: '+JSON.stringify(choices)};
+ return {type:'string',enum:choices};
+}
+
+function coverageQuoteRef(requirement:Requirement){
+ return 'quote-'+digest([requirement.id,requirement.sourceQuote]);
+}
+
+/** Expand only the reference bound to this exact requirement. Historical verbatim receipts still work. */
+export function resolveCoverageQuotes(review:any,contract?:AcceptanceContract){
+ if(!contract||!Array.isArray(review?.requirements))return review;
+ return {...review,requirements:review.requirements.map((row:any)=>{
+  const requirement=contract.requirements.find(r=>r.id===row?.requirementId);
+  return requirement&&unsupportedLiteral(requirement.sourceQuote)&&row.sourceQuote===coverageQuoteRef(requirement)
+   ?{...row,sourceQuote:requirement.sourceQuote}:row;
+ })};
+}
+
 export function bindCoverageSchema(base:any, contract:AcceptanceContract, plan?:any) {
  const schema=structuredClone(base),row=schema.properties.requirements.items;
  const bindings=plan?coverageCheckBindings(contract,plan):undefined;
  schema.properties.requirements.items={anyOf:contract.requirements.map(requirement=>{
   const variant=structuredClone(row);
-  variant.properties.requirementId={type:'string',enum:[requirement.id]};
-  variant.properties.sourceQuote={type:'string',enum:[requirement.sourceQuote]};
+  variant.properties.requirementId=citationField([requirement.id]);
+  variant.properties.sourceQuote=unsupportedLiteral(requirement.sourceQuote)
+   ?{type:'string',enum:[coverageQuoteRef(requirement)],description:'Reference to the exact registered quotation '+JSON.stringify(requirement.sourceQuote)}
+   :citationField([requirement.sourceQuote]);
   variant.properties.method={type:'string',enum:[requirement.evidenceKind==='semantic'?'semantic':'machine']};
-  if(bindings)variant.properties.checkIds={type:'array',items:{type:'string',enum:bindings[requirement.id]}};
+  if(bindings)variant.properties.checkIds={type:'array',items:citationField(bindings[requirement.id])};
   return variant;
  })};
  return schema;
@@ -141,10 +167,20 @@ export function bindDecisionSchema(base:any, original:string, previousQuotes:str
  return schema;
 }
 
+/** Resolve an explicit diagnostic scope against the original, immutable contract. */
+export function diagnosticScope(contract:AcceptanceContract,original:string,value:unknown):string[]|undefined {
+ validateContract(contract,original);
+ const ids='Diagnostic scope requires unique registered requirement IDs';
+ return registeredRequirementSubset(value,contract.requirements.map(r=>r.id),{
+  array:ids,ids,subset:'Diagnostic scope must be a proper subset of registered requirement IDs'
+ });
+}
+
 /** These labels constrain admissible evidence, not the truth of arbitrary generated test code. */
 export function validatePlan(plan:any, contract:AcceptanceContract, original:string,partial=false):string {
  validateContract(contract, original);
  if (!record(plan))throw Error('Verification plan must be an object');
+ if (!partial && plan.purpose==='DIAGNOSTIC')throw Error('Diagnostic plan cannot certify the full contract');
  if (plan.contractDigest !== contract.digest)throw Error('Verification plan is bound to another acceptance contract: expected contractDigest '+contract.digest+', received '+JSON.stringify(plan.contractDigest));
  if (!Array.isArray(plan.checks) || !plan.checks.length || plan.checks.length > 256)throw Error('Verification plan must contain between 1 and 256 checks');
  const known = new Map(contract.requirements.map(r => [r.id,r]));
@@ -190,11 +226,26 @@ export function validatePlan(plan:any, contract:AcceptanceContract, original:str
  return digest({contractDigest:plan.contractDigest,coverage:plan.coverage,checks:plan.checks});
 }
 
+/** A group must cover every assigned ID and may not claim an unassigned one. */
+export function validateAssignedPlan(plan:any,contract:AcceptanceContract,original:string,assigned:string[]) {
+ const planDigest=validatePlan(plan,contract,original,true);
+ const selected=new Set(assigned),covered=new Set<string>();
+ for(const check of plan.checks)for(const id of check.requirementIds){
+  if(!selected.has(id))throw Error('Check outside current planning group: '+id);
+  if(check.required)covered.add(id);
+ }
+ for(const id of selected)if(!covered.has(id))throw Error('Planning group missing requirement: '+id);
+ return planDigest;
+}
+
+export type DiagnosticIdentity={purpose:'DIAGNOSTIC';diagnosticId:string};
+
 /** Bind after execution; stdout and model prose cannot populate these runtime-owned fields. */
-export function bindObservation(observation:any, check:any, contract:AcceptanceContract, planDigest:string, candidateId:string, verificationId:string) {
- return {...observation, diagnosis:failureDiagnosis(observation), check:check.id, required:check.required, method:check.method,
+export function bindObservation(observation:any, check:any, contract:AcceptanceContract, planDigest:string, candidateId:string, identity:string|DiagnosticIdentity) {
+ const {verificationId:_formal,diagnosticId:_diagnostic,purpose:_purpose,...raw}=observation;
+ return {...raw, diagnosis:failureDiagnosis(observation), check:check.id, required:check.required, method:check.method,
   requirementIds:[...check.requirementIds], evidenceKind:check.evidenceKind, assertion:structuredClone(check.assertion),
-  contractDigest:contract.digest, planDigest, candidateId, verificationId};
+  contractDigest:contract.digest, planDigest, candidateId,attemptId:typeof identity==='string'?identity:identity.diagnosticId,...(typeof identity==='string'?{verificationId:identity}:{purpose:identity.purpose,diagnosticId:identity.diagnosticId})};
 }
 
 export function contractCoverage(input:{contract:AcceptanceContract;plan:any;original:string;review:any;report:any}):string[] {
@@ -203,7 +254,7 @@ export function contractCoverage(input:{contract:AcceptanceContract;plan:any;ori
  let planDigest:string;
  try { planDigest = validatePlan(plan, contract, original); }
  catch (error) { return [String(error)]; }
- if (!record(report) || !text(report.candidateId) || !text(report.verificationId) || report.contractDigest !== contract.digest || report.planDigest !== planDigest) {
+ if (!record(report) || report.purpose==='DIAGNOSTIC' || !text(report.candidateId) || !text(report.verificationId) || report.contractDigest !== contract.digest || report.planDigest !== planDigest) {
   return ['Verification report is not bound to the current acceptance contract and plan'];
  }
  if (!record(review) || !Array.isArray(review.requirements) || !Array.isArray(report.observations)) return ['Malformed acceptance coverage'];

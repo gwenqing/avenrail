@@ -146,3 +146,82 @@ test('browser navigation uses the assigned service origin and planning feedback 
  await buildBatchedPlan({...input,candidateId:'other',generate:async(_,feedback)=>{assert.equal(feedback,'');return browserPlan('/');}});
  await buildBatchedPlan({...input,generate:async(_,feedback)=>{assert.match(feedback,/acceptance contract/);return browserPlan('/');}});
 });
+
+test('browser drafts reject misplaced pixel conditions before execution and accept a matching capture',()=>{
+ const capture={action:'capturePixels',selector:'#game',value:'before',expected:''};
+ const condition=JSON.stringify({color:'#008800',minDeltaY:2});
+ const assertion={...capture,action:'assertPixels',expected:condition};
+ const draft=(last:any)=>({...plan([]),checks:[{...check([capture,last]),method:'browser',service:{file:'index.html'}}]});
+ assert.throws(()=>validatePlan(draft({...assertion,value:condition,expected:''}),contract,original),/INVALID_BROWSER_STEP.*expected/);
+ assert.throws(()=>validatePlan(draft({...assertion,value:'missing'}),contract,original),/Missing earlier capture/);
+ assert.doesNotThrow(()=>validatePlan(draft(assertion),contract,original));
+});
+
+test('repair preserves other checks and merges only the requested replacement on the same candidate',async t=>{
+ const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-repair-check-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const first=check([step('GET',{status:200})]);
+ const failed={...first,id:'anonymous',dependsOn:[first.id],steps:[step('GET',{status:403})]};
+ const input={root,candidateId:'candidate',environment:'env',contract,original,failedCheckIds:[] as string[]};
+ await buildBatchedPlan({...input,generate:async()=>({...plan([]),checks:[first,failed]})});
+ const replacement={...failed,steps:[step('GET',{status:401})]};
+ const repaired=await buildBatchedPlan({...input,failedCheckIds:['anonymous'],generate:async(_,feedback)=>{
+  assert.match(feedback,/Repair only these check IDs/);
+  return {...plan([]),checks:[replacement]};
+ }});
+ assert.deepEqual(repaired.checks,[first,replacement]);
+});
+
+test('browser retry review distinguishes a repeated failing suffix from a new waypoint',async()=>{
+ const keys=['ArrowRight','Space'].map(value=>({action:'keyDown',selector:'',value,expected:''}));
+ const finish={action:'assertVisible',selector:'#finish',value:'',expected:''};
+ const trace=[...keys,finish].map(s=>({...s,observed:'null'}));
+ const previous=[{affectedRequirementIds:['auth'],browserFailureWindow:trace,error:'not visible',evidenceRef:'report.json'}];
+ const make=(steps:any[])=>({...plan([]),checks:[{...check(steps),method:'browser'}]});
+ let reviews=0;
+ const review=async(prompt:string)=>{reviews++;assert.match(prompt,/REPEATED_BROWSER_FAILURE/);return '{"issues":[]}';};
+ await reviewPlanWarnings(make([...keys,finish]),original,review,previous);
+ await reviewPlanWarnings(make([...keys,{...finish,selector:'#waypoint'},finish]),original,review,previous);
+ assert.equal(reviews,1);
+});
+test('a displacement measured across several inputs gets review, and a fresh baseline clears that warning',()=>{
+ const capture={action:'capturePixels',value:'before',selector:'#game',expected:''};
+ const delta={...capture,action:'assertPixels',expected:'{"color":"#abcdef","minDeltaY":2}'};
+ const move={action:'keyDown',selector:'',value:'ArrowRight',expected:''};
+ const jump={...move,action:'press',value:'Space'};
+ const warnings=(steps:any[])=>planPreflight({checks:[{...check(steps),method:'browser'}]}).map(x=>x.code);
+ assert.deepEqual(warnings([capture,move,jump,delta]),['MULTI_ACTION_PIXEL_DELTA']);
+ assert.deepEqual(warnings([move,capture,jump,delta]),[]);
+});
+
+test('repair can insert a required browser observation for its former failing check in a multi-group plan',async t=>{
+ const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-repair-prerequisite-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const second={...requirement,id:'docs',text:'Return documents.',sourceQuote:'Return documents.'};
+ const both=mergeContract(undefined,[requirement,second],original);
+ const input={root,candidateId:'c',environment:'e',contract:both,original,failedCheckIds:[] as string[],groupSize:1};
+ const make=(r:any)=>({...check([step('GET',{status:200})]),id:'check',requirementIds:[r.id],sourceQuote:r.sourceQuote});
+ await buildBatchedPlan({...input,generate:async group=>({contractDigest:both.digest,coverage:'check',checks:[make(group.requirements[0])]})});
+ const repair=make(requirement);
+ const capture={...repair,id:'capture',method:'browser',service:{file:'index.html'},
+  steps:[{action:'assertVisible',selector:'body',value:'',expected:''}]};
+ const consumer={...repair,method:'command',argv:['node','oracle.cjs','{browserEvidence:capture}'],expectedExit:0,expectedStdout:'ok',dependsOn:['capture'],service:null,steps:[]};
+ const generate=async()=>({contractDigest:both.digest,coverage:'repair',checks:[capture,consumer]});
+ const fixed=await buildBatchedPlan({...input,failedCheckIds:['g0-check'],generate});
+ assert.deepEqual(fixed.checks.map((c:any)=>c.id),['g0-capture','g0-check','g1-check']);
+ assert.deepEqual(fixed.checks[1].dependsOn,['g0-capture']);
+ assert.equal(fixed.checks[1].argv.at(-1),'{browserEvidence:g0-capture}');
+ assert.deepEqual(fixed.checks[2],{...make(second),id:'g1-check'});
+});
+
+test('repair keeps a failed browser ID and accepts its new downstream oracle without accepting unrelated checks',async t=>{
+ const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-downstream-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const input={root,candidateId:'fixed',contract,original,environment:'env',failedCheckIds:[] as string[]};
+ const browser={...check([]),method:'browser',service:{file:'index.html'},steps:[{action:'assertVisible',selector:'#status',expected:'',value:''}]};
+ const cmd={...browser,id:'verify-state',method:'command',argv:['node','oracle.js','{browserEvidence:auth-check}'],expectedExit:0,expectedStdout:'ok',steps:[],service:null,dependsOn:[browser.id]};
+ const draft=(checks:any[])=>({...plan([]),checks});
+ await buildBatchedPlan({...input,generate:async()=>draft([browser])});
+ const failedCheckIds=[browser.id];
+ await assert.rejects(buildBatchedPlan({...input,failedCheckIds,generate:async()=>draft([browser,{...cmd,argv:['node','other.js']}])}),/must produce or assert fresh/);
+ const fixed=await buildBatchedPlan({...input,failedCheckIds,generate:async()=>draft([browser,cmd])});
+ assert.deepEqual(fixed.checks.map((c:any)=>c.id),[browser.id,cmd.id]);
+ assert.deepEqual(fixed.checks[1],cmd);
+});

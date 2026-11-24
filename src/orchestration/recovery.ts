@@ -1,5 +1,6 @@
 export function readOnlyRetry(input:{role:string;status:string;category?:string;stopConfirmed:boolean;attempt:number;remainingMs:number;aborted:boolean}) {
  if(input.aborted||!input.stopConfirmed||input.role==='executor'||input.attempt>=2||input.remainingMs<1000)return false;
+ if(input.role==='verifier'&&input.status==='DEADLINE')return false;
  return input.status==='DEADLINE'||['NETWORK','PROTOCOL','PROCESS_EXIT'].includes(input.category??'');
 }
 export async function retryDelay(attempt:number,signal:AbortSignal,remainingMs:number) {
@@ -14,8 +15,25 @@ export async function retryDelay(attempt:number,signal:AbortSignal,remainingMs:n
 /** A reworded objective or a fresh log pathname is not evidence of progress. */
 export function recoverySignature(kind:string,candidateId:string,result:any) {
  const normalize=(value:unknown)=>String(value??'').replace(/(?:\/[^\s"',;:]+)+/g,'<path>').replace(/\b\d{10,}\b/g,'<time>');
+ if(kind==='observe'&&result?.purpose==='OBSERVATION') {
+  const facts={...result.facts};delete facts.screenshot;
+  return JSON.stringify({kind,candidateId,contractDigest:result.contractDigest,environment:result.environment,
+   requirementIds:result.requirementIds,spec:result.spec,state:result.state,facts:result.state==='UNAVAILABLE'?normalize(JSON.stringify(facts)):facts});
+ }
  if(result?.error)return JSON.stringify({kind,candidateId,status:result.status,error:normalize(result.error)});
  return JSON.stringify({kind,candidateId,result:typeof result==='string'?result:result?.observations?.map((o:any)=>({check:o.check,status:o.status,stdout:o.stdout,stderr:normalize(o.stderr),error:normalize(o.error)}))??result});
+}
+
+// Identify the observed transition independently of the attempted assertion's expected value.
+export function failedWaypoint(observation:any){
+ const steps=observation.observations;
+ if(!Array.isArray(steps))return;
+ const index=steps.findIndex((step:any)=>step.status==='FAIL'||step.status==='ERROR');
+ if(index<0)return;
+ const fail=steps[index];
+ const input=steps.slice(0,index).reverse().find((s:any)=>(s.status==='PASS'||(s.status===undefined&&typeof s.url==='string'))&&typeof s.action==='string'&&
+  !s.action.startsWith('assert')&&!s.action.startsWith('capture')&&s.action!=='openFile');
+ return [fail.action,fail.selector,input?.action,input?.selector,input?.value];
 }
 
 /** Track failed verification across controller decisions in one worker invocation.
@@ -32,13 +50,13 @@ export class VerificationRetryProgress {
    this.outcomes.clear();
    this.repeats=0;
   }
-  if(kind!=='verify' || !candidateId || !contractDigest || !['FAIL','ERROR'].includes(result?.status))return undefined;
+  if(kind!=='verify' || !candidateId || !contractDigest || !['FAIL','ERROR','DIAGNOSTIC_PASS','DIAGNOSTIC_FAIL'].includes(result?.status))return undefined;
   const outcomes:string[]=[];
   for(const o of result.observations??[]){
    if(o.candidateId!==candidateId || o.contractDigest!==contractDigest || !o.required)continue;
-   const failedStep=o.observations?.find((step:any)=>step.status==='FAIL'||step.status==='ERROR');
+   const waypoint=failedWaypoint(o);
    for(const id of o.requirementIds??[])outcomes.push(JSON.stringify([
-     id,o.evidenceKind,o.method,o.status,o.failureKind,failedStep?.action,failedStep?.selector,failedStep?.expected
+     id,o.evidenceKind,o.method,o.status,o.failureKind,waypoint
    ]));
   }
   // An attempt that produced no requirement evidence is one outcome, regardless of error wording.
@@ -48,4 +66,34 @@ export class VerificationRetryProgress {
   this.repeats=advanced?0:this.repeats+1;
   return this.repeats;
  }
+}
+
+/** A scoped diagnostic can trigger fresh formal verification when it covers the
+ * outstanding checks. It authorizes neither a write nor a delivery decision. */
+export function formalVerificationAfterDiagnostic(state:any,diagnostic:any){
+ const verification=state.verification;
+ const contractDigest=state.acceptanceContract?.digest;
+ if(!state.stopConfirmed||verification?.status!=='FAIL'||!contractDigest||!state.candidateId||
+    verification.verificationId!==state.verificationId||verification.candidateId!==state.candidateId||
+    verification.contractDigest!==contractDigest||diagnostic?.purpose!=='DIAGNOSTIC'||diagnostic.status!=='PASS'||
+    diagnostic.candidateId!==state.candidateId||diagnostic.contractDigest!==contractDigest||
+    diagnostic.environment!==state.planEnvironment||!Array.isArray(diagnostic.requirementIds))return;
+ const record=state.planRecords?.find((item:any)=>item.verificationId===verification.verificationId&&
+    item.candidateId===state.candidateId&&item.contractDigest===contractDigest&&item.planDigest===verification.planDigest);
+ if(!record||record.environment!==state.planEnvironment)return;
+ const failed=(verification.observations??[]).filter((entry:any)=>entry.required===true&&entry.status!=='PASS');
+ const passing=(diagnostic.observations??[]).filter((entry:any)=>entry.required===true&&entry.status==='PASS'&&
+    entry.diagnosticId===diagnostic.diagnosticId&&entry.candidateId===state.candidateId&&
+    entry.contractDigest===contractDigest&&entry.planDigest===diagnostic.planDigest);
+ if(!failed.length||!failed.every((entry:any)=>entry.candidateId===state.candidateId&&
+    entry.verificationId===verification.verificationId&&entry.contractDigest===contractDigest&&entry.planDigest===verification.planDigest&&
+    entry.requirementIds?.length&&entry.requirementIds.every((id:string)=>diagnostic.requirementIds.includes(id)&&
+      passing.some((check:any)=>check.evidenceKind===entry.evidenceKind&&check.requirementIds.includes(id)))))return;
+ return {kind:'verify',origin:'runtime-diagnostic-recovery',basedOnRevision:state.revision,
+    reason:'A bound passing diagnostic exercised every requirement affected by the failed formal verification.',
+    request:'Run a fresh full verification for all registered requirements. Inspect the passing diagnostic definitions as planning input and execute the checks anew.',
+    evidenceRefs:[verification.planRef,diagnostic.reportRef].filter(Boolean),
+    expectedObservation:'A new formal report covering all registered requirements on the same candidate.',
+    candidateId:state.candidateId,verificationId:state.verificationId,session:'fresh',taskView:null,onSuccess:'return',
+    reuseVerificationId:'',authorization:{diagnosticId:diagnostic.diagnosticId,verificationId:verification.verificationId,contractDigest}};
 }

@@ -5,14 +5,7 @@ import {createHash} from 'node:crypto';
 import {unzipSync} from 'fflate';
 import type {Page} from 'playwright';
 
-/** Dynamic IDs can be selected by visible label without relying on native menu key handling. */
-export function browserSelection(value:string):string|{label?:string;value?:string;index?:number} {
- if(!value.trim().startsWith('{'))return value;
- const selected=JSON.parse(value),keys=selected&&typeof selected==='object'&&!Array.isArray(selected)?Object.keys(selected):[];
- if(keys.length!==1||!['label','value','index'].includes(keys[0]))throw Error('Select expects one label, value or index');
- const key=keys[0];if(key==='index'? !Number.isInteger(selected.index)||selected.index<0 : typeof selected[key]!=='string'||!selected[key].length)throw Error('Invalid select option');
- return selected;
-}
+export {browserSelection} from './browser-step-preflight.js';
 
 export async function candidateFile(project:string,relative:string) {
  if(!relative||path.isAbsolute(relative)||relative.split(/[\\/]/).some(p=>p==='..'))throw Error('File must be candidate-relative');

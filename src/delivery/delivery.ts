@@ -7,12 +7,21 @@ import type { Metrics } from '../state/runtime-metrics.js';
 export type DeliverySnapshot = {
     candidateId: string;
     repo?: string;
+    patchRequested?:boolean;
     inputManifest: any;
     baseline: any;
     accessEvidence: any;
     baselineObservations: any[];
     deadline: number;
 };
+/** Build the formal diff from immutable inputs, outside the candidate source. */
+export async function generateRepositoryPatch(root:string,work:string,candidateId:string,destination:string,
+    deadline:number,signal:AbortSignal,onStop:(confirmed:boolean)=>void){
+    const staging=await fs.mkdtemp(path.join(work,'patch-preparation-'));
+    await copySnapshot(path.join(root,'baseline-source'),path.join(staging,'baseline'));
+    await copySnapshot(path.join(root,'candidates',candidateId,'source'),path.join(staging,'project'));
+    return writePatch(staging,destination,commandRunner({work:staging,logDir:path.join(root,'command-logs'),deadline:()=>deadline,signal,onStop}));
+}
 /** Prepare artifacts and observations, but never mark a run SUCCESS. */
 export async function prepareDeliveryArtifacts(input: {
     state: DeliverySnapshot;
@@ -40,12 +49,10 @@ export async function prepareDeliveryArtifacts(input: {
             originalObservation = await observeInput(state.repo);
             const originalUnchanged = sameFiles(state.inputManifest.files, originalObservation.files) && state.inputManifest.head === originalObservation.head && state.inputManifest.gitStatus === originalObservation.gitStatus && state.inputManifest.metadataStatus === originalObservation.metadataStatus && originalObservation.metadataStatus !== 'ERROR' && originalObservation.metadataStatus !== 'INVALID_GIT_MARKER';
             platformObservations.push({ check: 'original-input-integrity', method: 'platform', status: originalUnchanged ? 'PASS' : 'FAIL', actual: originalObservation });
-            const patchWork = path.join(work, 'patch-preparation-' + Date.now());
-            await fs.mkdir(patchWork);
-            await copy(path.join(root, 'baseline-source'), path.join(patchWork, 'baseline'));
-            await copy(project, path.join(patchWork, 'project'));
-            patch = await writePatch(patchWork, path.join(preparation, 'change.patch'), measuredRunner(commandRunner({ work: patchWork, logDir: path.join(root, 'command-logs'), deadline: () => state.deadline, signal: signal, onStop: confirmed => { onStop(confirmed); } })));
-            await atomic(path.join(preparation, 'baseline.json'), state.inputManifest);
+        }
+        if(state.repo||state.patchRequested){
+            patch = await generateRepositoryPatch(root,work,state.candidateId,path.join(preparation,'change.patch'),state.deadline,signal,onStop);
+            await atomic(path.join(preparation, 'baseline.json'), state.inputManifest??{files:state.baseline});
             await fs.writeFile(path.join(preparation, 'APPLY.md'), patch.apply + '\nOriginal input is not written back by avenrail. Apply only to a copy of the recorded baseline.\n');
             const applyDir = path.join(work, 'patch-apply-' + Date.now());
             await copy(path.join(root, 'baseline-source'), applyDir);
@@ -61,15 +68,15 @@ export async function prepareDeliveryArtifacts(input: {
 
 /** Packaging deferred by readiness requires runtime-created evidence at publication. */
 export function deferredDeliveryFailures(
-    deferred: readonly string[], files: Record<string,string>, observations: any[], candidateId: string, repo: boolean
+    deferred: readonly string[], files: Record<string,string>, observations: any[], candidateId: string, patchRequired: boolean
 ): string[] {
-    if (!deferred.length) return [];
+    if (!deferred.length&&!patchRequired) return [];
     const observed = (check: string) => observations.some(o => o.method === 'platform' && o.check === check &&
         o.status === 'PASS' && o.candidateId === candidateId);
     const failures: string[] = [];
     if (!observed('candidate-source-integrity') || !Object.keys(files).some(file => file.startsWith('source/')))
         failures.push('Deferred CLI delivery requires the verified candidate source snapshot');
-    if (repo && (!observed('patch-application') || !Object.hasOwn(files, 'change.patch')))
+    if (patchRequired && (!observed('patch-application') || !Object.hasOwn(files, 'change.patch')))
         failures.push('Deferred CLI delivery requires the verified input-baseline patch');
     return failures;
 }

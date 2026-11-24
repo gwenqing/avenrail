@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {taskResultSummary} from '../../src/state/task-result.js';
 const cli=(args:string[])=>spawnSync(process.execPath,['--import','tsx','src/cli/cli.ts',...args],{encoding:'utf8',timeout:10000});
 test('CLI exposes machine-readable help and version, rejects removed management server',()=>{
  const help=cli(['--help']);assert.equal(help.status,0,help.stderr);assert.deepEqual(JSON.parse(help.stdout).commands,['version','doctor','run','resume','inspect','verify','preview']);
@@ -39,7 +40,10 @@ test('resume retries initialization from a fresh copy and preserves the partial 
   await fs.writeFile(input, 'A file supplied instead of a source directory');
   const first = run('run', '--no-supervisor', '--prompt', 'Copy the fixture', '--repo', input);
   assert.equal(first.status, 3, first.stderr);
-  const failed = JSON.parse(first.stdout);
+  const summary=JSON.parse(first.stdout);
+  assert.equal(summary.status,'BLOCKED');assert.ok(first.stdout.length<2048);
+  assert.equal(summary.calls,undefined);assert.match(summary.error,/ERR_FS_CP_NON_DIR_TO_DIR/);
+  const failed=JSON.parse(await fs.readFile(summary.evidence.run,'utf8'));
   assert.equal(failed.status, 'BLOCKED');
   assert.equal(failed.initializing, true);
   assert.equal(failed.stopConfirmed, true);
@@ -51,7 +55,9 @@ test('resume retries initialization from a fresh copy and preserves the partial 
   await fs.writeFile(path.join(input, 'README.md'), '# Corrected input\n');
   const second = run('resume', failed.id, '--no-supervisor', '--additional-seconds', '20');
   assert.equal(second.status, 3, second.stderr);
-  const resumed = JSON.parse(second.stdout);
+  const resumedSummary=JSON.parse(second.stdout);
+  assert.equal(resumedSummary.id,summary.id);assert.ok(second.stdout.length<2048);
+  const resumed=JSON.parse(await fs.readFile(resumedSummary.evidence.run,'utf8'));
   assert.equal(resumed.id, failed.id);
   assert.equal(resumed.initializing, false);
   assert.match(resumed.error, /native sandbox canary failed/);
@@ -67,11 +73,49 @@ test('legacy run and inspect use the same explicit data directory', async t => {
   const result = run('run', '--legacy-profile', 'web-counter', '--task', 'task.md', '--max-seconds', '0.001');
   assert.equal(result.status, 2, result.stderr);
   const task = JSON.parse(result.stdout);
-  assert.equal(task.root, path.join(data, 'runs', task.id));
+  assert.equal(task.runRoot, path.join(data, 'runs', task.id));
   const inspected = run('inspect', task.id);
   assert.equal(inspected.status, 0, inspected.stderr);
   assert.equal(JSON.parse(inspected.stdout).id, task.id);
   await assert.rejects(fs.stat(path.join(root, 'runtime-data')), {code: 'ENOENT'});
+});
+
+test('cancelling the supervised CLI returns one bounded JSON record with durable evidence',{timeout:20000},async t=>{
+  const {root,data}=await isolatedCli(t);
+  const child=spawn(process.execPath,['--import',path.join(productRoot,'node_modules/tsx/dist/loader.mjs'),
+    path.join(productRoot,'src/cli/cli.ts'),'run','--prompt','Cancellation fixture','--unlimited','--data-dir',data],
+    {cwd:root,env:{PATH:process.env.PATH,TMPDIR:path.join(root,'temp'),AVENRAIL_CODEX_PATH:path.join(root,'disabled-backend')}});
+  let stdout='',stderr='',cancelled=false;
+  child.stdout.on('data',bytes=>stdout+=bytes);
+  child.stderr.on('data',bytes=>{
+    stderr+=bytes;
+    if(!cancelled&&stderr.includes('"phase":"running"')){cancelled=true;child.kill('SIGTERM');}
+  });
+  const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
+  assert.equal(cancelled,true,stderr);assert.equal(code,3,stderr);
+  assert.ok(Buffer.byteLength(stdout)<2048);assert.equal(stdout.trim().split('\n').length,1);
+  const result=JSON.parse(stdout);
+  assert.equal(result.status,'CANCELLED');assert.equal(result.supervision,undefined);
+  const evidence=JSON.parse(await fs.readFile(result.evidence.supervision,'utf8'));
+  assert.equal(evidence.status,result.status);assert.equal(result.runRoot,path.join(data,'runs',result.id));
+  for(const file of Object.values(result.evidence))assert.ok((await fs.stat(file as string)).isFile());
+});
+
+test('full result is explicit and large failures remain bounded across host and CLI output',async t=>{
+  const {root,run}=await isolatedCli(t),input=path.join(root,'invalid-repo');
+  await fs.writeFile(input,'not a directory');
+  const full=run('run','--no-supervisor','--prompt','Fixture','--repo',input,'--full-result');
+  assert.equal(full.status,3,full.stderr);
+  const state=JSON.parse(full.stdout);
+  assert.ok(Array.isArray(state.history));assert.equal(state.status,'BLOCKED');
+  for(const status of ['BLOCKED','CANCELLED']){
+    const data=path.dirname(path.dirname(state.root)),message='failure'.repeat(100000);
+    const record={...state,status,error:message,history:[message],supervision:{events:[message],phase:'stopped'}};
+    const summary=taskResultSummary(record,data);
+    assert.deepEqual(taskResultSummary(summary,data),summary);
+    assert.ok(Buffer.byteLength(JSON.stringify(summary))<2048);
+    assert.equal(summary.evidence?.run,path.join(state.root,'run.json'));
+  }
 });
 
 test('preview returns a failing exit code if the service exits before readiness', async t => {

@@ -36,6 +36,16 @@ test('generation offers only candidate-bound verification and currently eligible
  assert.equal(allowed(bound,{basedOnRevision:2}),false);
 });
 
+test('controller can only request executable verification actions for a fixed coverage recovery',()=>{
+ const review=decisionOutputSchema({...ready,coverageNextAction:'finalize'}).properties.action;
+ assert.equal(allowed(review,action('verify')),false);
+ assert.equal(allowed(review,action('finalize')),true);
+ const missing=decisionOutputSchema({...ready,coverageNextAction:'verify'}).properties.action;
+ assert.equal(allowed(missing,action('finalize')),false);
+ assert.equal(allowed(missing,action('verify')),true);
+ assert.equal(allowed(missing,action('delegate')),true);
+});
+
 test('decision wire normalization preserves intent and cannot overwrite root revision or reason',()=>{
  const common={basedOnRevision:3,reason:'Original reason',evidenceRefs:[],expectedObservation:'Evidence',session:'fresh',taskView:null};
  const selected=action('finalize');

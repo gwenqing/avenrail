@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "independentReview": false,
+  "independentRepairReview": false,
+  "maxCalls": 60,
+  "maxSwitches": 0,
+  "connections": {
+    "deepseek": {
+      "provider": "deepseek",
+      "baseUrl": "https://api.deepseek.com",
+      "apiKeyEnv": "DEEPSEEK_API_KEY"
+    },
+    "deepseek-messages": {
+      "provider": "deepseek",
+      "baseUrl": "https://api.deepseek.com/anthropic",
+      "apiKeyEnv": "DEEPSEEK_API_KEY"
+    }
+  },
+  "allow": {
+    "codex": [
+      "source",
+      "task-evidence",
+      "runtime-diagnostics"
+    ],
+    "claude": [
+      "source",
+      "task-evidence"
+    ]
+  },
+  "roles": {
+    "controller": [
+      {
+        "backend": "codex",
+        "model": "deepseek-flash",
+        "connection": "deepseek"
+      }
+    ],
+    "executor": [
+      {
+        "backend": "claude",
+        "model": "deepseek-flash",
+        "connection": "deepseek-messages"
+      }
+    ],
+    "verifier": [
+      {
+        "backend": "codex",
+        "model": "deepseek-flash",
+        "connection": "deepseek"
+      }
+    ],
+    "reviewer": [
+      {
+        "backend": "codex",
+        "model": "deepseek-flash",
+        "connection": "deepseek"
+      }
+    ],
+    "supervisor": [
+      {
+        "backend": "codex",
+        "model": "deepseek-flash",
+        "connection": "deepseek"
+      }
+    ]
+  }
+}

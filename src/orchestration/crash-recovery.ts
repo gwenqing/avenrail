@@ -2,9 +2,12 @@ import {recordWriter,candidateReview,rememberRejection} from '../agents/role-rou
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {validatePlan} from '../acceptance/acceptance.js';
+import {finalizationBinding} from '../acceptance/coverage.js';
 import {atomic} from './run.js';
 import {restoreWorkspace,saveCheckpoint} from '../state/checkpoint.js';
-import {copySnapshot,digest,fileManifest} from '../workspace/project.js';
+import {copySnapshot,digest,fileManifest,sameFiles} from '../workspace/project.js';
 
 function confirmedStopped(proof:any){
  return proof?.status==='STOPPED' && Array.isArray(proof.resources) && proof.resources.every((r:any)=>r?.stopConfirmed===true);
@@ -26,6 +29,23 @@ export async function crashRecoveryReady(state:any,root:string){
  if(!state.processSession||path.dirname(state.processSession)!==path.join(root,'process-sessions'))return false;
  const proof=await fs.readFile(path.join(state.processSession,'session.json'),'utf8').then(JSON.parse).catch(()=>null);
  return confirmedStopped(proof);
+}
+
+// Only a read-only coverage call on a previously committed PASS can retain machine evidence.
+export async function canRetainCoverageVerification(state:any,root:string,project:string){
+ const d=state.pendingDecision,v=state.verification;
+ if(state.activity?.phase!=='coverage'||d?.kind!=='finalize'||v?.status!=='PASS'||
+    !/^[a-f0-9]{64}$/.test(state.candidateId)||!/^\d+-\d+$/.test(state.verificationId))return false;
+ const dir=path.join(root,'verifications',state.verificationId);
+ const read=(p:string)=>fs.readFile(p,'utf8').then(JSON.parse);
+ const source=await fileManifest(project);
+ try{
+  const stored=await read(path.join(root,'candidates',state.candidateId,'manifest.json'));
+  return digest(JSON.stringify(source))===state.candidateId&&stored.candidateId===state.candidateId&&
+   sameFiles(source,await fileManifest(path.join(root,'candidates',state.candidateId,'source')))&&
+   finalizationBinding(state,d,source,stored.files).accepted&&v.unchanged===true&&v.observations?.length>0&&isDeepStrictEqual(await read(path.join(dir,'report.json')),v)&&
+   v.planRef===path.join(dir,'plan.json')&&validatePlan(await read(v.planRef),state.acceptanceContract,state.originalRequest)===v.planDigest;
+ }catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT'||error instanceof SyntaxError)return false;throw error;}
 }
 
 /** Called only after acquiring the OS lock and stopping the prior owned processes. */
@@ -64,13 +84,18 @@ export async function recoverInterruptedRun(state:any,root:string){
     rememberRejection(state.routing,review.candidateId,review.id);
  }
  delete state.unsettledReviews;
+ const keepReport=!state.initializing&&await canRetainCoverageVerification(state,root,path.join(work,'project'));
  if(state.pendingDecision){state.history.push({revision:state.revision,decision:state.pendingDecision,result:{status:'INTERRUPTED',error:'Task owner exited without finalizing this operation',crashRecovery:event.cleanupProof},origin:'crash-recovery'});state.revision++;}
  delete state.activeRoute;delete state.pendingDecision;delete state.pendingFollowUp;delete state.executorSession;delete state.executorThread;
- state.verification=null;state.verificationId='';state.lastCoverageReview=null;
+ if(keepReport)event.retainedVerification=state.verificationId;
+ else {state.verification=null;state.verificationId='';}
+ state.lastCoverageReview=null;
  if(!state.initializing){
   const source=path.join(state.work,'project');state.durableCheckpoint=await saveCheckpoint(root,source);state.checkpointManifest=state.durableCheckpoint.files;
   state.candidateId=digest(JSON.stringify(state.checkpointManifest));const candidate=path.join(root,'candidates',state.candidateId);
-  await fs.mkdir(candidate,{recursive:true});await copySnapshot(source,path.join(candidate,'source'));await atomic(path.join(candidate,'manifest.json'),{candidateId:state.candidateId,files:await fileManifest(source),origin:'confirmed-stopped-crash-recovery'});
+  if(!keepReport){
+   await fs.mkdir(candidate,{recursive:true});await copySnapshot(source,path.join(candidate,'source'));await atomic(path.join(candidate,'manifest.json'),{candidateId:state.candidateId,files:await fileManifest(source),origin:'confirmed-stopped-crash-recovery'});
+  }
  }
  event.recoveredCandidate=state.candidateId;
  state.crashRecoveries??=[];state.crashRecoveries.push(event);

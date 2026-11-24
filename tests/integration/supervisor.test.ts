@@ -3,19 +3,21 @@ import assert from 'node:assert/strict';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
-import {runtimeRepairChanges,preserveSupervisorScope,supervisorFailureSignature,supervisorDecision,supervisorEvidenceRefs,supervisorModelSelection} from '../../src/orchestration/supervisor-policy.js';
+import {runtimeRepairChanges,preserveSupervisorScope,supervisorFailureSignature,repairFailureSignature,supervisorDecision,supervisorEvidenceRefs,supervisorModelSelection} from '../../src/orchestration/supervisor-policy.js';
 import {validateSupervisedDelivery,runSupervised,runSupervisedWorker} from '../../src/orchestration/supervisor.js';
 import {canonicalRuntime,runRuntimeBaselineCheck,runtimeDependencies} from '../../src/orchestration/supervisor-runtime.js';
 import {fileManifest,digest} from '../../src/workspace/project.js';
 import {mergeContract,validatePlan,bindObservation} from '../../src/acceptance/acceptance.js';
 import {atomic} from '../../src/orchestration/run.js';
+import {writeCoverageInputs} from '../../src/acceptance/review-evidence.js';
+import {coverageIdentity} from '../../src/acceptance/coverage.js';
 import {validateScopeAudit} from '../../src/acceptance/scope-audit.js';
 import {validateCandidateReadiness} from '../../src/agents/implementation-handoff.js';
 
 test('runtime repair permits orchestration fixes but protects gates, existing tests, packages and supervision',()=>{
     const before={'src/orchestration/next.ts':'old','src/acceptance/coverage.ts':'gate','tests/existing.test.ts':'test','package.json':'dependencies'};
     assert.deepEqual(runtimeRepairChanges(before,{...before,'src/orchestration/next.ts':'new'}),['src/orchestration/next.ts']);
-    for(const file of ['src/acceptance/coverage.ts','src/state/run-store.ts','src/runtime/permissions.ts','src/verification/verification-tools.ts',
+    for(const file of ['src/acceptance/coverage.ts','src/state/run-store.ts','src/state/checkpoint.ts','src/runtime/permissions.ts','src/verification/verification-tools.ts',
         'src/orchestration/supervisor.ts','src/orchestration/supervisor-runtime.ts','src/acceptance/scope-audit.ts','src/agents/implementation-handoff.ts',
         'src/acceptance/plan-preflight.ts','tests/existing.test.ts','package.json']){
         assert.throws(()=>runtimeRepairChanges(before,{...before,[file]:'changed'}),/protected file/);
@@ -49,6 +51,26 @@ test('new timestamps and log paths do not hide a repeated supervisor failure',()
     assert.equal(supervisorFailureSignature(state),supervisorFailureSignature({...state,error:'Failed /b/log-1794000289881.txt at 1794000289881'}));
     assert.notEqual(supervisorFailureSignature(state),supervisorFailureSignature({...state,candidateId:'new'}));
     assert.throws(()=>supervisorDecision({action:'resume',diagnosis:'try again',evidenceRefs:[],nextRequest:'continue',retrySealedPlanId:'',repairSuccessMarkers:false}),/Invalid/);
+});
+
+test('only new bound outcomes and external evidence reopen a stopped recovery',()=>{
+    const state={root:'/data/runs/id',candidateId:'c',status:'BLOCKED',error:'verification failed',acceptanceContract:{digest:'d'},planEnvironment:'v1'};
+    const check={candidateId:'c',contractDigest:'d',required:true,requirementIds:['r'],method:'http',evidenceKind:'behavior',status:'FAIL'};
+    const observed=(status:number,extra={})=>({...check,...extra,observations:[{method:'GET',url:'http://localhost:1234/health',status}]});
+    const sig=(outcomes:any[],operatorObservations:any[]=[])=>supervisorFailureSignature({...state,operatorObservations,verification:{observations:outcomes}});
+    assert.equal(sig([observed(503)]),sig([observed(503),observed(503,{verificationId:'later',check:'renamed'})],
+        [{source:'/data/supervisors/session/attempts/21/observation.json',sha256:'auto'}]));
+    assert.notEqual(sig([observed(503)]),sig([observed(404)]));
+    assert.equal(sig([]),sig([observed(503,{candidateId:'old'}),observed(503,{contractDigest:'old'})]));
+    assert.notEqual(sig([]),sig([],[{source:'/operator.txt',sha256:'new'}]));
+    assert.equal(sig([],[{sha256:'one'}]),sig([],[{sha256:'one'},{sha256:'one'}]));
+    assert.notEqual(supervisorFailureSignature(state),supervisorFailureSignature({...state,planEnvironment:'v2'}));
+    const refusal=(text:string)=>supervisorFailureSignature({...state,history:[{result:{rejected:[text],
+        recovery:{kind:'repair-review',nextAction:'finalize',requirementIds:['r']}}}]});
+    assert.equal(refusal('Semantic review lacks candidate evidence: A'),refusal('Semantic review lacks candidate evidence: reworded A'));
+    const repair=(order:number,expected:string)=>repairFailureSignature('see new log',{argv:['node','--test'],exit:{code:1},
+        stdout:{failures:[`not ok ${order} - fixed test\n  duration_ms: ${order}\n  expected: ${expected}`]}});
+    assert.equal(repair(5,'ready'),repair(9,'ready'));assert.notEqual(repair(5,'ready'),repair(5,'stopped'));
 });
 
 test('supervisor citations resolve relative to the diagnosing agent while enforcing read roots',async()=>{
@@ -96,6 +118,29 @@ test('outer delivery gate rejects forged SUCCESS, source mutation and missing ac
         await assert.rejects(validateSupervisedDelivery({...state,candidateReadiness:null}),/implementation readiness/);
         await assert.rejects(validateSupervisedDelivery({...state,candidateReadiness:{...candidateReadiness,filesDigest:'stale'}}),/implementation readiness/);
         await assert.rejects(validateSupervisedDelivery({...state,candidateReadiness:{...candidateReadiness,accepted:true,review:{...readinessReview,contractProblems:['Only audit documents exist']}}}),/implementation readiness/);
+        const verificationDir=path.join(root,'verifications',verificationId);
+        const inputs=await writeCoverageInputs(verificationDir,definition,report);
+        const readReview={...review,readReceipt:inputs.readReceipt,unreadInputs:[]};
+        const currentState={...state,lastCoverageReview:{inputIndex:inputs.indexFile}};
+        await atomic(path.join(delivery,'report.json'),{verification:report,coverage:readReview});
+        await validateSupervisedDelivery(currentState);
+        await atomic(path.join(delivery,'report.json'),{verification:report,coverage:{...readReview,readReceipt:'unread'}});
+        await assert.rejects(validateSupervisedDelivery(currentState),/did not read/);
+        await atomic(path.join(delivery,'report.json'),{verification:report,coverage:readReview});
+        const identity=coverageIdentity(report);
+        const oldId='0-1234567890000',old={...report,verificationId:oldId,status:'FAIL',
+            observations:[{...report.observations[0],verificationId:oldId,status:'FAIL',error:'invalid old test fixture'}]};
+        const correction={verificationId:oldId,checkId:'cli',failureExcerpt:'invalid old test fixture',replacementCheckIds:['cli'],
+            sourceQuote:original,reason:'The old fixture supplied an invalid input for the original requirement.'};
+        const reviewRef=path.join(verificationDir,'conflict-review-1-2.json'),callRef=path.join(root,'calls','2-checker-review');
+        const assessment={corrections:[correction],finding:''};
+        await atomic(reviewRef,{...identity,assessment,callRef});
+        const receipt={...correction,current:identity,environment:'test',oldPlanDigest:old.planDigest,reviewRef};
+        const adjudicated={...currentState,history:[{result:old}],planEnvironment:'test',calls:[
+            {dir:callRef,role:'checker-review',stopConfirmed:true,status:'GENERATED',outputMessage:JSON.stringify(assessment)}],
+            lastCoverageReview:{...currentState.lastCoverageReview,...identity,environment:'test',receipts:[receipt]}};
+        await validateSupervisedDelivery(adjudicated);
+        await assert.rejects(validateSupervisedDelivery({...adjudicated,calls:[{...adjudicated.calls[0],outputMessage:'{}'}]}),/reviewer output/);
         await atomic(path.join(delivery,'report.json'),{verification:{...report,observations:[]},coverage:review});
         await assert.rejects(validateSupervisedDelivery(state),/independent delivery gate/);
         await fs.writeFile(path.join(delivery,'source/index.mjs'),'changed');

@@ -3,6 +3,12 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {atomic} from '../orchestration/run.js';
 
+export function operatorEvidenceDigests(state:any){
+ const automatic=state?.root&&path.join(path.resolve(state.root,'../..'),'supervisors')+path.sep;
+ const notes=(state?.operatorObservations??[]).filter((note:any)=>note.sha256&&!(automatic&&note.source?.startsWith(automatic)));
+ return [...new Set<string>(notes.map((note:any)=>note.sha256))].sort();
+}
+
 /** Explicit host-supplied diagnostics are retained as untrusted context, never acceptance or authority. */
 export async function recordOperatorObservation(state:any,root:string,file:string,queued=false) {
  const source=path.resolve(file),stat=await fs.stat(source);

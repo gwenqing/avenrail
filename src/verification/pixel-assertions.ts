@@ -1,3 +1,4 @@
+import {pixelExpectation} from './pixel-expectation.js';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {promises as fs} from 'node:fs';
@@ -23,21 +24,11 @@ export class PixelAssertions {
    this.references.set(step.value,{page,scope,image:file});
    return {image:file};
   }
-  const spec=JSON.parse(step.expected);
-  const region=spec.region??[0,0,1,1],tolerance=spec.tolerance??0;
-  if(!/^#[\da-f]{6}$/i.test(spec.color)||!Number.isInteger(tolerance)||tolerance<0||tolerance>255 ||
-     !Array.isArray(region)||region.length!==4||!region.every((n:unknown)=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1)||
-     region[2]<=0||region[3]<=0||region[0]+region[2]>1||region[1]+region[3]>1)throw Error('Invalid pixel color, tolerance or normalized region');
+  const {spec,region,tolerance,rules}=pixelExpectation(step);
   const rgb=[1,3,5].map(i=>parseInt(spec.color.slice(i,i+2),16));
   const filter=JSON.stringify([rgb,tolerance,region]);
   const prior=step.action==='assertPixels'&&step.value?this.references.get(step.value):undefined;
   if(step.action==='assertPixels'&&step.value&&(!prior||prior.page!==page||prior.scope!==scope))throw Error('Missing matching pixel reference');
-  const rules=Object.entries(spec).filter(([key])=>!['color','region','tolerance'].includes(key));
-  if(step.action==='assertPixels'&&!rules.length)throw Error('Pixel assertion requires a measurable bound');
-  for(const [key,bound] of rules){
-   if(!/^(min|max)(Count|DeltaCount|DeltaX|DeltaY)$/.test(key)||typeof bound!=='number'||!Number.isFinite(bound)||
-      (key.includes('Delta')&&!prior))throw Error('Invalid pixel assertion bound: '+key);
-  }
   const measure=(bytes:Buffer):Sample=>{
    const {width,height,data}=PNG.sync.read(bytes);
    let count=0,sumX=0,sumY=0;

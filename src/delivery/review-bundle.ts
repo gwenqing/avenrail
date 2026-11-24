@@ -1,8 +1,9 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { groupReceiptFile } from '../verification/group-evidence.js';
 import { validatePlan } from '../acceptance/acceptance.js';
-import { digest, fileManifest } from '../workspace/project.js';
+import { contentManifest, digest, fileManifest } from '../workspace/project.js';
 
 const format = 'avenrail-review-v1';
 const read = async (file: string) => JSON.parse(await fs.readFile(file, 'utf8'));
@@ -64,6 +65,15 @@ export async function writeReviewBundle(dir:string, runRoot:string, report:any, 
   const requirementLinks=new Map<string,string[]>();
   const copied=new Map<string,string>();
   const root=await fs.realpath(runRoot);
+  for(const receipt of verification.executionGroups??[]){
+    const origin=groupReceiptFile(path.join(root,'verifications',verification.verificationId),receipt.id);
+    const target=groupReceiptFile(review,receipt.id);
+    const bytes=await fs.readFile(origin,'utf8');
+    if(digest(bytes)!==receipt.sha256)throw Error('Execution group changed before packaging: '+receipt.id);
+    await fs.mkdir(path.dirname(target),{recursive:true});
+    await fs.writeFile(target,bytes,{flag:'wx'});
+  }
+
   async function attachment(file:unknown,kind:'log'|'image',id:string) {
     if(typeof file!=='string'||!path.isAbsolute(file)||path.basename(id)!==id)return '';
     const real=await fs.realpath(file).catch(()=>null);
@@ -132,6 +142,10 @@ export async function writeReviewBundle(dir:string, runRoot:string, report:any, 
   }
   home+='</ol><p>'+link('review/request.json','原始需求')+' · '+link('review/plan.json','封存计划')+'</p>'+
     (platformLinks.length?'<h2>交付完整性与运行环境</h2><ul>'+platformLinks.map(a=>'<li>'+a+'</li>').join('')+'</ul>':'')+'<h2>未验证范围</h2>'+((coverage.unverified??[]).map((r:any)=>'<p>'+excerpt(r.text)+'</p>').join('')||'<p>本轮覆盖审查未列出缺项。</p>');
+  if(report.conflictReceipts?.length){
+    await write(path.join(review,'conflict-corrections.json'),report.conflictReceipts);
+    home+='<p>'+link('review/conflict-corrections.json','历史失败纠错依据')+'</p>';
+  }
   if(report.routeReceipt){
     const calls=path.join(review,'calls');await fs.mkdir(calls);
     const links=[];
@@ -147,7 +161,7 @@ export async function writeReviewBundle(dir:string, runRoot:string, report:any, 
   for(const item of await fs.readdir(dir,{withFileTypes:true})){
     if(item.isFile())deliveryFiles[item.name]=await hashFile(path.join(dir,item.name));
   }
-  const manifest={format,candidateId,verificationId:verification.verificationId,contractDigest:acceptanceContract.digest,planDigest:verification.planDigest,
+  const manifest={format,sourceManifestVersion:2,candidateId,verificationId:verification.verificationId,contractDigest:acceptanceContract.digest,planDigest:verification.planDigest,
     environment:{runtimeRevision,node:process.version,platform:process.platform,arch:process.arch,nodeExecutable:process.execPath,requiredNames:envNames},observationCount:observations.length,
     deliveryFiles,files:await inventory(review)};
   await write(path.join(review,'manifest.json'),manifest);
@@ -172,7 +186,9 @@ export async function loadReview(dir:string) {
   if(!(await fs.lstat(source)).isDirectory())throw Error('Invalid candidate source directory');
   const expectedSource=await read(path.join(root,'source-files.json'));
   if(digest(JSON.stringify(expectedSource))!==m.candidateId)throw Error('Candidate manifest binding mismatch');
-  const actualSource=await fileManifest(source);
+  if(m.sourceManifestVersion!==undefined&&m.sourceManifestVersion!==2)throw Error('Unknown review source identity format');
+  const observed=await fileManifest(source);
+  const actualSource=m.sourceManifestVersion===2?observed:contentManifest(observed);
   for(const name of new Set([...Object.keys(expectedSource),...Object.keys(actualSource)])){
     if(expectedSource[name]!==actualSource[name])throw Error('Candidate source changed: '+name);
   }

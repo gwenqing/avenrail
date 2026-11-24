@@ -68,3 +68,37 @@ node lib/cli/cli.js resume RUN_ID --data-dir "$HOME/avenrail-state/sum"
 ## 验证范围
 
 以 `docs/decisions/platform-validation.json` 为准区分 macOS 回归、Linux 实机验证与 Windows WSL2 实机验证。Linux 虚拟机结果不能直接当作某台 Windows 的 WSL2 已通过；在目标 WSL2 上仍需执行上述检查。后续容器分发保留 `runtime/Dockerfile` 和 PowerShell Docker 包装器，但不作为本次 Windows 测试前提。
+
+## Docker CLI 执行端
+
+macOS 和 Linux 从项目根目录运行以下命令。已有镜像时可直接使用其镜像名。`scripts/avenrail-container.sh` 为每次启动加载 seccomp 配置，并设置非 root 用户、`--cap-drop=ALL` 和 `no-new-privileges`。
+
+```sh
+docker build -t avenrail:local -f runtime/Dockerfile .
+./scripts/avenrail-container.sh --network none \
+  avenrail:local doctor --check-only --data-dir /state
+./scripts/avenrail-container.sh --network none \
+  --tmpfs /state:uid=1000,gid=1000,mode=0700,nosuid,nodev \
+  --workdir /opt/avenrail --entrypoint /usr/bin/tini avenrail:local -- \
+  node --import tsx tests/native/isolation-native-smoke.ts /state/isolation-probe
+```
+
+先用 `doctor --check-only` 检查镜像依赖。第二条检查用容器内临时目录和合成素材，验证工作区可写、工作区外读写被拒绝、凭据路径被屏蔽、只读角色及命令退出清理。模型认证、真实任务交付和浏览器验收分别验证。
+
+启动任务时，`STATE_DIR`、`PROJECT_DIR` 和 `TASK_FILE` 分别指向已有状态目录、项目目录和需求文件的宿主绝对路径。`AVENRAIL_IMAGE` 为已选的 CLI 镜像，模型认证参数沿用原配置。
+
+```sh
+./scripts/avenrail-container.sh \
+  --mount "type=bind,source=$STATE_DIR,target=/state" \
+  --mount "type=bind,source=$PROJECT_DIR,target=/input,readonly" \
+  --mount "type=bind,source=$TASK_FILE,target=/task.md,readonly" \
+  "$AVENRAIL_IMAGE" run --data-dir /state --repo /input --task /task.md
+```
+
+恢复时继续使用原状态挂载和 `--data-dir /state`，将 CLI 子命令换为 `resume RUN_ID`。Windows 的 PowerShell 包装脚本也使用同一配置。
+
+Platform 调度时，执行容器的创建方需要应用同一配置。镜像本身无法设置 Docker seccomp。若 `sandbox-probe.json` 中出现 `bwrap` 的 `No permissions to create a new namespace` 或 `Failed to make / slave`，对照实际容器的 seccomp、宿主用户命名空间和 AppArmor 策略，并在同一执行环境重跑上述隔离检查。浏览器验收还需要为所用镜像安装匹配的 Playwright Chromium。
+
+旧镜像若通过软链引用安装在 `/opt` 下的 Codex，而 `bwrap` 报 `execvp ... No such file or directory`，将容器的 `AVENRAIL_CODEX_PATH` 指向镜像内实际 Codex 二进制的绝对路径，再重跑隔离检查。
+
+配置基于 [Moby seccomp v0.2.3 默认策略](https://github.com/moby/profiles/blob/seccomp/v0.2.3/seccomp/default.json)，保留其规则，并增加带 `CLONE_NEWUSER` 的 `clone`、`unshare` 及 `bwrap` 所需的 `mount`、`umount2`、`pivot_root`。Linux 内核继续检查挂载权限，CLI 仍执行原有沙箱探测。[Apache 2.0 许可](../runtime/moby-profiles.LICENSE)。

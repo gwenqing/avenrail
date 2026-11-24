@@ -12,6 +12,9 @@ export function failureDiagnosis(o:any){
  if(o.failureKind==='INTERRUPTED')return result('INTERRUPTED','recover-execution','Execution was interrupted; correctness is unknown');
  if(o.failureKind==='CHECKER_SYNTAX'||o.failureKind==='CHECKER_PLAN_INVALID')return result('CHECKER_INVALID','repair-checker','Generated checker failed preflight');
  const error=String(o.error??'');
+ const invalidSelector=o.method==='browser'&&Array.isArray(o.observations)&&o.observations.some((step:any)=>
+  step.status==='FAIL'&&/SyntaxError/.test(step.error??'')&&/not a valid selector|invalid selector/i.test(step.error??''));
+ if(invalidSelector)return result('CHECKER_INVALID','repair-checker','The browser rejected the checker selector before its assertion ran');
  if(error.includes('IMPLEMENTATION_INCOMPLETE:'))return result('IMPLEMENTATION_INCOMPLETE','implement-requested-deliverables','Produced artifacts do not meet original requested output types; no acceptance verdict was made');
  if(error.includes('ORIGINAL_SCOPE_INCOMPLETE:'))return result('SCOPE_INCOMPLETE','complete-requirement-registry','Original scope is missing or uncertain; no product verdict was made');
  if(o.status==='ERROR'&&/CHECKER_PLAN_INVALID:|Unknown capture:|strict mode violation|Invalid HTTP action|Invalid browser action|Unknown engine/i.test(error))

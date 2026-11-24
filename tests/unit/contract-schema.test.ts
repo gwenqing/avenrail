@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mergeContract,acceptancePlanSchema,bindPlanSchema,bindCoverageSchema,bindDecisionSchema} from '../../src/acceptance/acceptance.js';
-import {coverageSchema} from '../../src/acceptance/coverage.js';
+import {mergeContract,acceptancePlanSchema,bindPlanSchema,bindCoverageSchema,bindDecisionSchema,resolveCoverageQuotes} from '../../src/acceptance/acceptance.js';
+import {coverageSchema,validateCoverageReply} from '../../src/acceptance/coverage.js';
 import {planSchema} from '../../src/verification/verification-tools.js';
 
 const contract=mergeContract(undefined,[
@@ -9,6 +9,21 @@ const contract=mergeContract(undefined,[
  {id:'doc',text:'Provide usage instructions',sourceQuote:'Document',evidenceKind:'artifact'},
  {id:'design',text:'Review design',sourceQuote:'Design',evidenceKind:'semantic'},
 ],'Run. Document. Design.');
+
+test('quoted multiline requirements travel by bound reference and a compact reply must satisfy the original schema',()=>{
+ const quote='Print "EMPTY"\non empty input.';
+ const c=mergeContract(undefined,[{id:'empty',sourceQuote:quote,text:quote,evidenceKind:'behavior'}],quote);
+ const schema=bindCoverageSchema(coverageSchema,c,{checks:[{id:'empty-check',required:true,requirementIds:['empty'],evidenceKind:'behavior'}]});
+ const ref=schema.properties.requirements.items.anyOf[0].properties.sourceQuote.enum[0];
+ assert.match(ref,/^quote-[a-f0-9]{64}$/);
+ const row={requirementId:'empty',text:quote,sourceQuote:ref,method:'machine',checkIds:['empty-check'],evidencePaths:[],verdict:'PASS',limitation:''};
+ const raw={readReceipt:'index',unreadInputs:[],complete:true,requirements:[row],unverified:[],conflicts:[],corrections:[]};
+ validateCoverageReply(schema,JSON.stringify(raw));
+ assert.equal(resolveCoverageQuotes(raw,c).requirements[0].sourceQuote,quote);
+ assert.equal(raw.requirements[0].sourceQuote,ref);
+ for(const changed of [{sourceQuote:'quote-other'},{requirementId:'unknown'},{checkIds:['invented']}])
+  assert.throws(()=>validateCoverageReply(schema,JSON.stringify({...raw,requirements:[{...row,...changed}]})),/original schema/);
+});
 
 test('decision quote examples retain support for every exact original substring',()=>{
  const original='Actually verify positive, negative, empty and unchanged-input cases.';

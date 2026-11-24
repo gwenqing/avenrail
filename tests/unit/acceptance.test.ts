@@ -5,7 +5,8 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {mergeContract,validateContract,validatePlan,bindObservation,acceptancePlanSchema,type EvidenceKind} from '../../src/acceptance/acceptance.js';
-import {coverageGate,finalizationBinding} from '../../src/acceptance/coverage.js';
+import {correctionOutputSchema,requireChangedEvidence} from '../../src/acceptance/coverage-recovery.js';
+import {coverageEnvironmentConflicts,coverageGate,finalizationBinding,priorCoverageContracts} from '../../src/acceptance/coverage.js';
 
 function fixture(kind:EvidenceKind='behavior') {
  const original = kind==='semantic' ? '只做设计，说明接口与取舍，不写实现。' : '正确密码登录成功；错误密码拒绝。';
@@ -200,4 +201,93 @@ test('invalid plan metadata identifies every malformed field and remains rejecte
  const input=fixture();const check=input.plan.checks[0];check.sourceRefs=[];check.timeoutMs=0;(check as any).assertion=null;
  assert.throws(()=>validatePlan(input.plan,input.contract,input.original),/check-valid; repair fields: sourceRefs.*timeoutMs.*assertion/);
  for(const refs of [[],[''],['login.mjs','login.mjs']]){const bad=fixture();bad.plan.checks[0].sourceRefs=refs;assert.throws(()=>validatePlan(bad.plan,bad.contract,bad.original),/sourceRefs/);}
+});
+
+test('historical citations offer verbatim lines from the identified failed check and bound large diagnostics',()=>{
+ const input=fixture(),base={type:'array',items:{type:'object',properties:{failureExcerpt:{type:'string'}}}};
+ const old={...input.report.observations[0],status:'FAIL',stderr:'expected 8\nobserved "9"\n'};
+ const select=(observations:any[])=>correctionOutputSchema(base,[{verificationId:'prior',observations}],input.contract);
+ const fields=select([old,input.report.observations[1]]).items.anyOf[0].properties;
+ assert.equal(fields.failureExcerpt.enum,undefined);
+ assert.ok(fields.failureExcerpt.description.includes(JSON.stringify(['expected 8','observed "9"'])));
+ assert.deepEqual(select([{...old,stderr:'expected 8\nobserved 9'}]).items.anyOf[0].properties.failureExcerpt.enum,['expected 8','observed 9']);
+ assert.deepEqual(fields.checkId.enum,[old.check]);
+ assert.deepEqual(fields.verificationId.enum,['prior']);
+ assert.deepEqual(select([{...old,stderr:'x'.repeat(9000)}]).items.anyOf[0].properties.failureExcerpt,{type:'string'});
+ assert.deepEqual(select([]),base);
+});
+
+test('historical conflicts settle across checkpoint reloads on the fixed passing verification',()=>{
+ const input=fixture();
+ const prior=(id:string)=>({...input.report,verificationId:id,status:'FAIL',observations:[
+  {...input.report.observations[0],verificationId:id,error:'invalid fixture for '+id,status:'FAIL'}]});
+ input.priorReports=[prior('old-a'),prior('old-b')];
+ const correction=(id:string)=>({verificationId:id,checkId:'check-valid',reason:'Wrong test fixture, corrected fixture exercises the required valid login',
+  sourceQuote:'正确密码登录成功',failureExcerpt:'invalid fixture for '+id,replacementCheckIds:['check-valid']});
+ const run=(priorReceipts:any[]=[],environment='env')=>coverageGate({...input,environment,priorReceipts,reviewRef:'review-file'});
+ input.review.corrections=[{...correction('old-a'),failureExcerpt:'An interpretation of the failure'}];
+ const invalidExcerpt=run();
+ assert.equal(invalidExcerpt.accepted,false);
+ assert.ok(invalidExcerpt.rejects.some(reason=>reason.includes('failureExcerpt must be one verbatim substring')));
+ assert.ok(invalidExcerpt.rejects.includes('Unresolved conflicting observation: old-a/check-valid'));
+ input.review.corrections=[correction('old-a')];
+ const first=run();
+ assert.deepEqual(first.rejects,['Unresolved conflicting observation: old-b/check-valid']);
+ const saved=JSON.parse(JSON.stringify(first.receipts));
+ input.review.corrections=[correction('old-b')];
+ assert.equal(run(saved).accepted,true);
+ assert.equal(run(saved,'changed').accepted,false);
+ input.review.corrections=[{...correction('old-b'),replacementCheckIds:['check-invalid']}];
+ assert.equal(run(saved).accepted,false);
+ input.review.corrections=[{...correction('old-b'),failureExcerpt:'fabricated'}];
+ assert.equal(run(saved).accepted,false);
+ assert.equal(input.priorReports[0].observations[0].status,'FAIL');
+});
+
+test('append-only contract expansion retains the failed original and permits a bound independent correction',async t=>{
+ const input=fixture(), original=input.original,requirements=input.contract.requirements;
+ const old=mergeContract(undefined,[requirements[0]],original);
+ const current=mergeContract(old,requirements,original);
+ const seal=(contract:typeof current,checks:typeof input.plan.checks,id:string,status:string)=>{
+  const plan={...input.plan,checks,contractDigest:contract.digest},planDigest=validatePlan(plan,contract,original);
+  const report={...input.report,contractDigest:contract.digest,verificationId:id,planDigest,status,
+   observations:checks.map(c=>bindObservation({status,error:status==='FAIL'?'incorrect fixture':undefined},c,contract,planDigest,input.report.candidateId,id))};
+  return {plan,report};
+ };
+ const prior=seal(old,[input.plan.checks[0]],'old','FAIL').report,now=seal(current,input.plan.checks,'new','PASS');
+ const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-archived-contract-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ await fs.mkdir(path.join(root,'acceptance'));
+ const archive=path.join(root,'acceptance',old.digest+'.json');
+ await fs.writeFile(archive,JSON.stringify(old));
+ const base={...input,...now,contract:current,priorReports:[prior],environment:'reviewer',reviewRef:'review-file',
+   review:{...input.review,corrections:[{verificationId:'old',checkId:'check-valid',reason:'wrong fixture',failureExcerpt:'incorrect fixture',
+    replacementCheckIds:['check-valid'],sourceQuote:requirements[0].sourceQuote}]}};
+ assert.equal(coverageGate(base).accepted,false);
+ const ancestors=await priorCoverageContracts(root,current,[prior],original);
+ const records=[prior,now.report].map(r=>({...r,environment:'original'})) as any;
+ const passed=coverageGate({...base,ancestors,planRecords:records});
+ assert.equal(passed.accepted,true,JSON.stringify(passed.rejects));assert.equal(passed.receipts?.[0].oldContractDigest,old.digest);
+ assert.equal(prior.observations[0].status,'FAIL');
+ assert.equal(coverageGate({...base,ancestors,planRecords:[{...records[0],environment:'other'},records[1]]}).accepted,false);
+ assert.deepEqual(coverageEnvironmentConflicts(now.plan,now.report,[prior],'reviewer',records),[]);
+ const differentEnvironment=[{...records[0],environment:'other'},records[1]];
+ assert.deepEqual(coverageEnvironmentConflicts(now.plan,now.report,[prior],'reviewer',differentEnvironment),
+  [{verificationId:'old',checkId:'check-valid'}]);
+ const optionalFailure={...prior,observations:prior.observations.map(o=>({...o,required:false}))};
+ assert.deepEqual(coverageEnvironmentConflicts(now.plan,now.report,[optionalFailure],'reviewer',differentEnvironment),[]);
+ const changed=mergeContract(undefined,[{...requirements[0],text:'a different business expectation'}],original);
+ await fs.writeFile(path.join(root,'acceptance',changed.digest+'.json'),JSON.stringify(changed));
+ assert.equal((await priorCoverageContracts(root,current,[{...prior,contractDigest:changed.digest}],original)).size,0);
+ assert.equal(coverageGate({...base,ancestors,review:{...base.review,corrections:[{...base.review.corrections[0],replacementCheckIds:['check-invalid']}]}}).accepted,false);
+});
+
+test('repair of an evidence gap needs a new observation on the affected requirement',()=>{
+ const {plan}=fixture();
+ const draft=structuredClone(plan);
+ draft.checks[0].timeoutMs+=1000;
+ draft.checks[0].assertion.exercise='Updated label';
+ draft.checks[1].argv.push('--alternate');
+ assert.throws(()=>requireChangedEvidence(plan,draft,['valid']),/Missing new verification evidence for valid/);
+ draft.checks[0].argv.push('--exercise-transition');
+ requireChangedEvidence(plan,draft,['valid']);
 });

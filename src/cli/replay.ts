@@ -1,14 +1,16 @@
+import {usesRepositoryPatch,patchCheckArgv} from '../delivery/repository-patch.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { loadReview } from '../delivery/review-bundle.js';
-import { copySnapshot, digest, fileManifest } from '../workspace/project.js';
+import { contentManifest, copySnapshot, digest, fileManifest } from '../workspace/project.js';
 import { acquireLease, assertControlLocation } from '../workspace/workspace.js';
 import { inProcessScope } from '../runtime/process-scope.js';
 import { commandRunner } from '../runtime/command-runner.js';
 import { prepareDependencies } from '../runtime/dependencies.js';
 import { loadTaskEnvironment } from '../runtime/task-environment.js';
+import {writeBrowserEvidence,resolveEvidenceArgs,requestedBrowserEvidence} from '../verification/browser-evidence.js';
 import { webCheck } from '../verification/verification-tools.js';
 import { commandObservation } from '../verification/check-command.js';
 import { atomic } from '../orchestration/run.js';
@@ -56,7 +58,8 @@ export async function replay(args:string[]) {
     try {
       await inProcessScope(lease.scope,async()=>{
         await copySnapshot(path.join(dir,'source'),project);
-        if(digest(JSON.stringify(await fileManifest(project)))!==manifest.candidateId)throw Error('Replay snapshot changed');
+        const replayFiles=await fileManifest(project);
+        if(digest(JSON.stringify(manifest.sourceManifestVersion===2?replayFiles:contentManifest(replayFiles)))!==manifest.candidateId)throw Error('Replay snapshot changed');
         const scheduled=checks.filter(c=>selected.has(c.id));
         if(scheduled.some(c=>c.method!=='semantic')){
           await prepareDependencies({...context,project,logDir:path.join(output,'dependencies'),allowDownloads:!!values['install-dependencies']});
@@ -65,7 +68,8 @@ export async function replay(args:string[]) {
         function portableArgv(argv:string[]){
           return argv[0]===manifest.environment.nodeExecutable ? [process.execPath,...argv.slice(1)] : argv;
         }
-        const run=commandRunner({...context,logDir:path.join(output,'logs')});
+        const requestedEvidence=requestedBrowserEvidence(scheduled);
+        const evidenceFiles=new Map<string,string>();
         for(const check of scheduled){
           const index=results.length+1, evidenceDir=path.join(output,'check-'+index);
           await fs.mkdir(evidenceDir);
@@ -74,13 +78,24 @@ export async function replay(args:string[]) {
           if(blocked.length)observation={status:'BLOCKED',blockedBy:blocked};
           else if(check.method==='semantic')observation={status:'MANUAL_REVIEW',reason:'Review the recorded scope and cited source files.'};
           else if(check.method==='command'){
-            const result=await run({argv:portableArgv(check.argv),cwd:project,timeoutMs:Math.min(120000,check.timeoutMs),network:env.names.length?'loopback':'none'});
+            const readRoots=(check.dependsOn??[]).flatMap((id:string)=>evidenceFiles.has(id)?[path.dirname(evidenceFiles.get(id)!)]:[]);
+            const managedPatch=usesRepositoryPatch(check),patchFile=path.join(dir,'change.patch');
+            if(managedPatch){
+              if(!manifest.deliveryFiles['change.patch'])throw Error('Missing published baseline patch');
+              readRoots.push(patchFile);
+            }
+            const run=commandRunner({...context,logDir:path.join(output,'logs'),readRoots});
+            const result=await run({argv:managedPatch?patchCheckArgv(patchFile):portableArgv(resolveEvidenceArgs(check,evidenceFiles)),cwd:project,timeoutMs:Math.min(120000,check.timeoutMs),network:env.names.length?'loopback':'none'});
             observation=commandObservation(check,result);
           } else {
             const serviceData=path.join(work,'service-'+index);
             await fs.mkdir(serviceData);
             const effective=check.service?.argv ? {...check,service:{...check.service,argv:portableArgv(check.service.argv)}} : check;
             observation=await webCheck({...context,work:serviceData},project,effective,evidenceDir);
+            if(check.method==='browser'&&requestedEvidence.has(check.id)){
+              const file=await writeBrowserEvidence(evidenceDir,check.id,{...identity,contractDigest:manifest.contractDigest,replayId},observation);
+              if(file)evidenceFiles.set(check.id,file);
+            }
           }
           const detail='check-'+index+'/result.json';
           await atomic(path.join(output,detail),observation);

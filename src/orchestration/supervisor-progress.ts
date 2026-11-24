@@ -1,6 +1,7 @@
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {failedWaypoint} from './recovery.js';
 import {performance} from 'node:perf_hooks';
 
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -18,9 +19,11 @@ export class SupervisorProgress {
  private kind='attempt-start';
  private seen=new Set<string>();
  private call='';
+ private recordedActiveCall:string|null|undefined;
  private tools=new Map<string,unknown>();
  private eventKeys=new Set<string>();
  private observedRevision:number|undefined;
+ private roleWindow?:{call:number;since:number;budgetMs:number};
  private readinessFailure='';
  private readinessRepeats=0;
  private repeatedReadiness=false;
@@ -32,12 +35,27 @@ export class SupervisorProgress {
   this.outcomes.add(key);this.lastOutcome=this.now();
  }
  activity(){this.lastActivity=this.now();}
+ // A cooperative handoff waits for a separately bounded reviewer. This wait earns no progress milestone.
+ excludeReviewWait(ms:number){
+  const now=this.now();
+  this.lastProgress=Math.min(now,this.lastProgress+ms);
+  this.lastOutcome=Math.min(now,this.lastOutcome+ms);
+ }
  private progress(kind:string,value:unknown){
   const key=kind+':'+hash(value);
   if(this.seen.has(key))return;
   this.seen.add(key);this.lastProgress=this.now();this.kind=kind;
  }
  state(s:any){
+  const active=s.activity;
+  if(typeof s.stopConfirmed==='boolean'){
+   this.recordedActiveCall=!s.stopConfirmed&&Number.isInteger(active?.call)&&typeof active?.phase==='string'
+    ?active.call+'-'+active.phase:null;
+  }
+  if(s.stopConfirmed===false&&Number.isInteger(active?.call)&&Number.isFinite(active.deadline)&&active.deadline>active.startedAt){
+   if(this.roleWindow?.call!==active.call)
+    this.roleWindow={call:active.call,since:this.now(),budgetMs:active.deadline-active.startedAt};
+  }else this.roleWindow=undefined;
   // Only new completed actions in this worker attempt count. Candidate churn
   // cannot hide the same structural blocker; old history cannot kill a resume.
   if(Number.isInteger(s.revision)){
@@ -76,7 +94,7 @@ export class SupervisorProgress {
    this.progress('check-result',{verification,check:o.check,status:o.status,candidateId:o.candidateId,planDigest:o.planDigest});
    // Renamed checks/plans and new verification IDs are not new outcomes.
    if(Array.isArray(o.requirementIds)&&o.requirementIds.length&&o.candidateId&&o.contractDigest)
-    this.outcome(['evidence',o.candidateId,o.contractDigest,[...o.requirementIds].sort(),o.evidenceKind,o.method,o.status]);
+    this.outcome(['evidence',o.candidateId,o.contractDigest,[...o.requirementIds].sort(),o.evidenceKind,o.method,o.status,failedWaypoint(o)]);
   }
  }
  summary(call:string,s:any){
@@ -119,11 +137,12 @@ export class SupervisorProgress {
  snapshot(stallMs:number,outcomeStallMs=Infinity){
   const now=this.now(),idleMs=Math.max(0,now-this.lastProgress);
   const outcomeIdleMs=Math.max(0,now-this.lastOutcome);
+  const roleOutcomeWarning=Boolean(this.roleWindow&&now-Math.max(this.roleWindow.since,this.lastOutcome)>=this.roleWindow.budgetMs/2);
   return {policy:'structured-execution-progress-v2',blockerPolicy:'repeated-readiness-v1',stalled:this.repeatedReadiness||idleMs>=stallMs||outcomeIdleMs>=outcomeStallMs,idleMs,
    reason:this.repeatedReadiness?'repeated-readiness-failure':idleMs>=stallMs?'execution-stall':outcomeIdleMs>=outcomeStallMs?'outcome-stall':null,
    readinessRepeats:this.readinessRepeats,
-   outcomeIdleMs,outcomeStallMs:Number.isFinite(outcomeStallMs)?outcomeStallMs:null,
-   activityIdleMs:Math.max(0,now-this.lastActivity),stallMs,lastProgressKind:this.kind,activeCall:this.call||null};
+   outcomeIdleMs,roleOutcomeWarning,roleBudgetMs:this.roleWindow?.budgetMs,outcomeStallMs:Number.isFinite(outcomeStallMs)?outcomeStallMs:null,
+   activityIdleMs:Math.max(0,now-this.lastActivity),stallMs,lastProgressKind:this.kind,activeCall:this.recordedActiveCall===undefined?(this.call||null):this.recordedActiveCall};
  }
 }
 

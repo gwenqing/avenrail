@@ -26,7 +26,14 @@ export function scopedFilesystem(input:{readRoots:string[];writeRoots:string[];e
  if(process.platform==='linux')for(const file of ['/etc/resolv.conf','/etc/hosts']){
   try{const target=realpathSync(file);if(target!==file){entries.delete(file);entries.set(target,'read');}}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
  }
- for(const root of new Set([...input.readRoots,...input.credentialRoots??[]]))for(const name of ['.env','.env.local','.npmrc','.netrc','.aws','.ssh','.gnupg'])entries.set(path.join(path.resolve(root),name),'none');
+ for(const root of new Set([...input.readRoots,...input.credentialRoots??[]])){
+  // Supervisor evidence can be an individual read-only file. Its children
+  // cannot exist, and Linux cannot install a mount underneath a file.
+  if(process.platform==='linux' && entries.get(path.resolve(root))==='read'){
+   try{if(lstatSync(root).isFile())continue;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+  }
+  for(const name of ['.env','.env.local','.npmrc','.netrc','.aws','.ssh','.gnupg'])entries.set(path.join(path.resolve(root),name),'none');
+ }
  const codexHome=process.env.CODEX_HOME??path.join(homedir(),'.codex');
  for(const root of [path.join(homedir(),'.ssh'),path.join(homedir(),'.aws'),path.join(homedir(),'.gnupg'),path.join(homedir(),'.npmrc'),path.join(homedir(),'.netrc'),path.join(homedir(),'.config','gcloud'),path.join(homedir(),'Library','Keychains'),path.join(codexHome,'auth.json'),path.join(codexHome,'credentials.json'),path.join(codexHome,'shell_snapshots'),'/private/etc/npmrc','/etc/npmrc','/opt/homebrew/etc/npmrc',...(input.executables??[]).map(e=>path.join(path.dirname(path.dirname(e)),'etc','npmrc'))])entries.set(root,'none');
  for(const root of input.denyRoots??[])entries.set(path.resolve(root),'none');

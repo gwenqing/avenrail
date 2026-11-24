@@ -7,6 +7,8 @@ import {codexOutput} from './output.js';
 import {backendId,type AgentBackend,type BackendId} from './types.js';
 export function getBackend(name:BackendId):AgentBackend {
   backendId(name);
+  if(name==='codebuddy')return acpBackend(nativeRoleBinding(name,async request=>(await import('./opencode.js')).executeOpenCode(request,name)));
+  if(name==='opencode')return {id:name,execute:async request=>(await import('./opencode.js')).executeOpenCode(request,name)};
   if(name==='claude')return acpBackend(nativeRoleBinding(name,executeClaude));
   return acpBackend(nativeRoleBinding(name,async request=>{
     const result=await executeCodex(request);

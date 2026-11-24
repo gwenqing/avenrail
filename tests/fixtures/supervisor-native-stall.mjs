@@ -12,6 +12,13 @@ fs.writeFileSync(path.join(home,'pid-'+attempt),String(process.pid));
 const emit=e=>console.log(JSON.stringify(e));
 process.stdin.resume();
 if(mode==='auth'){console.error('401 Unauthorized');process.exit(1);}
+if(mode==='tls-exhausted'){
+ fs.writeFileSync(path.join(process.cwd(),'index.html'),'partial output');
+ emit({type:'item.completed',item:{type:'file_change'}});
+ for(let attempt=2;attempt<=5;attempt++)
+  emit({type:'error',message:'Reconnecting... '+attempt+'/5 (stream disconnected: TLS handshake EOF)'});
+ setInterval(()=>{},1000);
+}else{
 if(mode==='resume'){
  emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({action:'resume',diagnosis:'Fixture read-only failure',evidenceRefs:['../result.json'],nextRequest:'Retry the read-only fixture after inspecting its result',retrySealedPlanId:'',repairSuccessMarkers:false})}});
  emit({type:'turn.completed'});process.exit(0);
@@ -28,3 +35,4 @@ setInterval(()=>{
  if(mode==='tools')emit({type:'item.completed',item:{type:'command_execution',status:'completed',exit_code:0,command:'poll',aggregated_output:String(n)}});
  else emit({type:'error',message:'Reconnecting... '+n+'/99 (timeout)'});
 },50);
+}

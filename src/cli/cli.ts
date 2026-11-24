@@ -1,3 +1,4 @@
+import {taskResultSummary} from '../state/task-result.js';
 import {crashRecoveryReady,inspectSupervisorSession} from '../orchestration/crash-recovery.js';
 import {parseRoleSeconds} from '../agents/role-limits.js';
 import {backendId,modelId} from '../backends/types.js';
@@ -39,11 +40,26 @@ function supervisorPreferences(){
     milestoneSeconds:args.includes('--milestone-seconds')?Number(option('milestone-seconds','')):undefined,
   };
 }
-function runRoot(id:string){if(!id||path.basename(id)!==id)throw Error('Invalid run ID');return path.join(data,'runs',id);}
+function runRoot(id:string){if(!id||id==='.'||id==='..'||path.basename(id)!==id)throw Error('Invalid run ID');return path.join(data,'runs',id);}
+// Direct resume participates in the same task ownership lock even while a supervised
+// worker is parked or its supervisor is restarting between worker attempts.
+async function resumeDirect(input:Parameters<typeof runNext>[0]){
+  const id=input.resumeId!;
+  runRoot(id);
+  const {acquireLease,assertControlLocation}=await import('../workspace/workspace.js');
+  await assertControlLocation(data);
+  const owner=await acquireLease(path.join(data,'task-owners',id),id);
+  try{return await runNext(input);}finally{await owner.release();}
+}
+function printTaskResult(result:any){
+  const full=args.includes('--full-result');
+  const output=full?result:taskResultSummary(result,data);
+  console.log(JSON.stringify(output,null,full?2:undefined));
+}
 async function candidateDir(id:string,candidateId:string){if(!candidateId)throw Error('Candidate ID required');const base=path.join(runRoot(id),'candidates');for(const name of await fs.readdir(base)){const dir=path.join(base,name);try{const m=JSON.parse(await fs.readFile(path.join(dir,'manifest.json'),'utf8'));if(m.candidateId===candidateId)return dir;}catch{}}throw Error('Candidate not found');}
 try {
 if(process.platform==='win32'&&['run','resume','doctor','verify','preview'].includes(command??''))throw Error('Native Windows execution is not supported by the POSIX process supervisor. Use WSL2 or the Linux container via scripts/avenrail-container.ps1.');
-if(command==='help'||command==='--help'||command==='-h'){console.log(JSON.stringify({commands:['version','doctor','run','resume','inspect','verify','preview'],diagnosticCommands:['observe'],observeUsage:'observe RUN_ID --observation-file FILE --data-dir DIR',execution:'CLI worker; no embedded management HTTP server',deliveryCommands:['replay'],replayUsage:'replay DELIVERY --list | --check ID --out DIR | --all --out DIR',usage:'run --task FILE --data-dir DIR [--role-policy FILE | --api-base-url URL --api-key-env NAME]; resume RUN_ID --data-dir DIR; inspect RUN_ID [--summary | --report FILE.html] --data-dir DIR; doctor --check-only [--executor codex|claude] [--data-dir DIR]'},null,2));}
+if(command==='help'||command==='--help'||command==='-h'){console.log(JSON.stringify({commands:['version','doctor','run','resume','inspect','verify','preview'],diagnosticCommands:['observe'],observeUsage:'observe RUN_ID --observation-file FILE --data-dir DIR',execution:'CLI worker; no embedded management HTTP server',deliveryCommands:['replay'],replayUsage:'replay DELIVERY --list | --check ID --out DIR | --all --out DIR',usage:'run --task FILE --data-dir DIR [--role-policy FILE | --api-base-url URL --api-key-env NAME]; resume RUN_ID --data-dir DIR; inspect RUN_ID [--summary | --report FILE.html] --data-dir DIR; doctor --check-only [--executor codex|claude|opencode|codebuddy] [--data-dir DIR]'},null,2));}
 else if(command==='replay'){
   const {replay}=await import('./replay.js');
   const result=await replay(args);
@@ -69,13 +85,8 @@ else if(command==='run'&&!args.includes('--legacy-profile')){
     installDependencies:args.includes('--install-dependencies')?true:undefined,
     followUps:!args.includes('--no-follow-ups'),repo:option('repo','')||undefined,
     maxSeconds:Number(option('max-seconds','1200')),maxDecisions:Number(option('max-decisions','24')),
-    maxWork:Number(option('max-work-segments','12'))});
-  if(result.status==='SUCCESS' && result.delivery && !args.includes('--full-result')){
-    console.log(JSON.stringify({id:result.id,status:result.status,candidateId:result.candidateId,verificationId:result.verificationId,
-      delivery:result.delivery,review:path.join(result.delivery,'review.html'),report:path.join(result.delivery,'report.json')}));
-  } else if(!args.includes('--full-result')&&(preferences.rolePolicy||result.routing)){
-    console.log(JSON.stringify({id:result.id,status:result.status,error:result.supervision?.error??result.error,runRoot:result.root,stopConfirmed:result.stopConfirmed}));
-  } else console.log(JSON.stringify(result,null,2));
+    maxWork:Number(option('max-work-segments','12'))},{compactResult:!args.includes('--full-result')});
+  printTaskResult(result);
   process.exitCode=result.status==='SUCCESS'?0:result.status==='VERIFIED_CANDIDATE'?2:3;
 }
 else if(command==='run'){
@@ -87,13 +98,14 @@ else if(command==='run'){
     maxAttempts:Number(option('max-attempts','3')),
     maxSeconds:Number(option('max-seconds','1200')),
   });
-  console.log(JSON.stringify(r,null,2));
+  if(r.status==='SUCCESS')console.log(JSON.stringify(r,null,2));
+  else printTaskResult(r);
   process.exitCode=r.status==='SUCCESS'?0:r.status==='CANCELLED'?130:r.status==='ERROR'?4:r.status==='PARTIAL'||r.status==='DEADLINE'?2:3;
 }
 else if(command==='resume'){
-  if(args.includes('--use-installed-runtime')&&args.includes('--no-supervisor'))throw Error('--use-installed-runtime requires supervision');
-  const start=args.includes('--no-supervisor')?runNext:runSupervised;
-  const result=await start({prompt:'',resumeId:args[0],dataDir:data,useInstalledRuntime:args.includes('--use-installed-runtime'),...await runPreferences(),...supervisorPreferences(),
+  if(args.includes('--no-supervisor')&&['--use-installed-runtime','--recovery-verification'].some(flag=>args.includes(flag)))throw Error('Runtime selection requires supervision');
+  const start=args.includes('--no-supervisor')?resumeDirect:runSupervised;
+  const result=await start({prompt:'',resumeId:args[0],dataDir:data,useInstalledRuntime:args.includes('--use-installed-runtime'),recoveryVerificationId:args.includes('--recovery-verification')?option('recovery-verification',''):undefined,...await runPreferences(),...supervisorPreferences(),
     envFile:option('env-file','')||undefined,observationFile:option('observation-file','')||undefined,
     planGroupSize:args.includes('--plan-group-size')?Number(option('plan-group-size','')):undefined,
     installDependencies:args.includes('--install-dependencies')?true:undefined,
@@ -102,13 +114,8 @@ else if(command==='resume'){
     maxSeconds:1200,additionalSeconds:args.includes('--additional-seconds')?Number(option('additional-seconds','')):undefined,
     maxDecisions:args.includes('--max-decisions')?Number(option('max-decisions','')):undefined,
     maxWork:args.includes('--max-work-segments')?Number(option('max-work-segments','')):undefined,
-    followUps:!args.includes('--no-follow-ups')});
-  if(result.status==='SUCCESS' && result.delivery && !args.includes('--full-result')){
-    console.log(JSON.stringify({id:result.id,status:result.status,candidateId:result.candidateId,verificationId:result.verificationId,
-      delivery:result.delivery,review:path.join(result.delivery,'review.html'),report:path.join(result.delivery,'report.json')}));
-  } else if(result.routing&&!args.includes('--full-result')){
-    console.log(JSON.stringify({id:result.id,status:result.status,error:result.supervision?.error??result.error,runRoot:result.root,stopConfirmed:result.stopConfirmed}));
-  } else console.log(JSON.stringify(result,null,2));
+    followUps:!args.includes('--no-follow-ups')},{compactResult:!args.includes('--full-result')});
+  printTaskResult(result);
   process.exitCode=result.status==='SUCCESS'?0:3;
 }
 else if(command==='observe'){
@@ -137,7 +144,8 @@ else if(command==='inspect'){
     const supervision=await fs.readFile(path.join(root,'supervision.json'),'utf8').then(JSON.parse).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
 
     // Determine actual status: supervisor status takes precedence if enabled
-    const leaseStatus = supervision?.enabled && supervision.status==='RUNNING'
+    const waiting=supervision?.enabled&&supervision.status==='NEEDS_INPUT'&&supervision.phase==='waiting-input';
+    const leaseStatus = supervision?.enabled && (supervision.status==='RUNNING'||waiting)
       ? await inspectSupervisorSession(data,supervision) : null;
     const actualStatus = leaseStatus ?? (supervision?.enabled ? supervision.status : r.status);
 
@@ -155,6 +163,9 @@ else if(command==='inspect'){
         ? 'Supervisor stopped before finalizing the run. Resume verifies worker cleanup before continuing.'
         : 'Supervisor cleanup is not confirmed. Check the process ownership record.';
       r.activity={...r.activity,phase:leaseStatus==='INTERRUPTED'?'interrupted':'stop-unconfirmed'};
+    } else if(waiting){
+      r.crashRecoveryReady=false;
+      r.observation=supervision.waiting?.reason??'Waiting for an operator observation on this run.';
     } else if(actualStatus === 'RUNNING' && supervision?.enabled) {
       // Active supervision: cannot determine recovery status
       r.observation='Supervised task is actively running; inspect cannot determine recovery status during execution.';
@@ -207,4 +218,21 @@ else if(command==='preview'&&!option('dir','')&&JSON.parse(await fs.readFile(pat
 else if(command==='preview'){const dir=option('dir','')?path.resolve(option('dir','')):await candidateDir(args[0],option('candidate',''));const m=await validateDelivery(dir);const server=await serve(path.join(dir,'dist'));console.log(JSON.stringify({candidateId:m.candidateId,url:server.url}));const stop=()=>{void server.close().then(()=>process.exit(0));};process.once('SIGINT',stop);process.once('SIGTERM',stop);}
 else throw Error('Supported: help, version, doctor, run, resume [--unlimited | --additional-seconds N] [--model ID|default], inspect, verify, preview');
 
-} catch(error){console.error(JSON.stringify({status:'ERROR',reason:String(error)}));process.exitCode=4;}
+} catch(error){
+  const failure={status:'ERROR',reason:String(error)};
+  if(command==='run'||command==='resume'){
+    let id:string|undefined,root:string|undefined;
+    const evidence:Record<string,string>={};
+    if(command==='resume'&&args[0]&&!['.','..'].includes(args[0])&&path.basename(args[0])===args[0]){
+      for(const [kind,name] of [['run','run.json'],['supervision','supervision.json']]){
+        const file=path.join(runRoot(args[0]),name);
+        if(await fs.stat(file).then(s=>s.isFile(),()=>false))evidence[kind]=file;
+      }
+      if(Object.keys(evidence).length){id=args[0];root=runRoot(id);}
+    }
+    printTaskResult({...failure,id,runRoot:root,evidence});
+    failure.reason=failure.reason.slice(0,512);
+  }
+  console.error(JSON.stringify(failure));
+  process.exitCode=4;
+}
