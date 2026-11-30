@@ -1,16 +1,8 @@
 import path from 'node:path';
 import type {AcceptanceContract} from '../acceptance/acceptance.js';
 
-export type VerificationRecord = {
-  candidateId:string;verificationId:string;contractDigest:string;planDigest:string;status:string;
-  [key:string]:unknown;
-};
-// Existing on-disk runs retain their extra fields. Only publication transitions are centralized here.
-export type RunState = {
-  candidateId:string;verificationId:string;verification:VerificationRecord|null;
-  acceptanceContract?:AcceptanceContract;stopConfirmed:boolean;status:string;
-  calls:any[];[key:string]:any;
-};
+import type {RunState,RunCall,VerificationRecord} from './run-state.js';
+export type {RunState,VerificationRecord} from './run-state.js';
 export type StateWriter = (file:string,value:unknown)=>Promise<void>;
 
 /** Single serialized publication path. A failed write poisons subsequent writes;
@@ -36,10 +28,19 @@ export function createRunStore(root:string,state:RunState,write:StateWriter) {
     if (!state.stopConfirmed || !candidateId) throw Error('Cannot publish a candidate without confirmed stop and identity');
     state.candidateId=candidateId;invalidateVerification();
   }
-  function recordCall(role:string,call:any) {
+  function recordCall(role:string,call:RunCall,backend?:string) {
     state.calls.push(call);
-    if (role==='executor' && call.threadId) state.executorThread=call.threadId;
+    if (role==='executor') {
+      if (call.threadId) {
+        state.executorThread=call.threadId;
+        if (backend) state.executorSession={backend,id:call.threadId};
+      } else {
+        delete state.executorThread;
+        delete state.executorSession;
+      }
+    }
     state.stopConfirmed=call.stopConfirmed===true;
+    return call;
   }
   function publishVerification(report:VerificationRecord) {
     if (!state.stopConfirmed || report.candidateId!==state.candidateId ||

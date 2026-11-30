@@ -28,6 +28,11 @@ test('role routing uses the same run for implementation, verification, fallback 
     assert.equal(quality.routeChanges[0].evidence,'call:'+quality.rejections[0].callId);
     assert.notEqual(quality.candidateDigest,quality.rejections[0].candidateId);
     assert.deepEqual(quality.routeCalls.filter((r:any)=>r.role==='executor').map((r:any)=>r.backend),['codex','claude']);
+    const selected=results['routing-quality-verifier'];
+    assert.equal(selected.status,'SUCCESS');
+    assert.equal(selected.routeChanges.length,1);
+    assert.equal(selected.routeChanges[0].to.model,'second');
+    assert.equal(selected.routeCalls.find((call:any)=>call.callKind==='verifier').model,'second');
     const conflict=results['routing-conflict'];
     assert.equal(conflict.status,'BLOCKED');
     assert.match(conflict.error,/no authorized independent binding/);

@@ -8,15 +8,15 @@ import {createHash,randomUUID} from 'node:crypto';
 import {spawn,spawnSync} from 'node:child_process';
 import vm from 'node:vm';
 import * as nodeModule from 'node:module';
-const layout={"cli": "cli/cli", "doctor": "cli/doctor", "preview-next": "cli/preview-next", "next": "orchestration/next", "run": "orchestration/run", "supervisor": "orchestration/supervisor", "supervisor-worker": "orchestration/supervisor-worker", "supervisor-runtime": "orchestration/supervisor-runtime", "supervisor-policy": "orchestration/supervisor-policy", "supervisor-progress": "orchestration/supervisor-progress", "supervisor-watchdog": "orchestration/supervisor-watchdog", "recovery": "orchestration/recovery", "crash-recovery": "orchestration/crash-recovery", "follow-up": "orchestration/follow-up", "decision-context": "orchestration/decision-context", "decision-schema": "orchestration/decision-schema", "feedback": "orchestration/feedback", "failure-diagnosis": "orchestration/failure-diagnosis", "role-runner": "agents/role-runner", "role-limits": "agents/role-limits", "native-tools": "agents/native-tools", "implementation-handoff": "agents/implementation-handoff", "acceptance": "acceptance/acceptance", "coverage": "acceptance/coverage", "scope-audit": "acceptance/scope-audit", "plan-artifact": "acceptance/plan-artifact", "plan-syntax": "acceptance/plan-syntax", "plan-preflight": "acceptance/plan-preflight", "plan-batches": "acceptance/plan-batches", "plan-reuse": "acceptance/plan-reuse", "review-evidence": "acceptance/review-evidence", "success-marker": "acceptance/success-marker", "verification": "verification/verification", "verification-tools": "verification/verification-tools", "verification-recovery": "verification/verification-recovery", "browser": "verification/browser", "browser-actions": "verification/browser-actions", "web": "verification/web", "errors": "runtime/errors", "process": "runtime/process", "process-scope": "runtime/process-scope", "permissions": "runtime/permissions", "isolation": "runtime/isolation", "command-runner": "runtime/command-runner", "service-runner": "runtime/service-runner", "static-server": "runtime/static-server", "deadline-timer": "runtime/deadline-timer", "task-environment": "runtime/task-environment", "dependencies": "runtime/dependencies", "workspace": "workspace/workspace", "project": "workspace/project", "delivery": "delivery/delivery", "run-store": "state/run-store", "runtime-metrics": "state/runtime-metrics", "checkpoint": "state/checkpoint", "operator-observations": "state/operator-observations", "executors/output": "backends/output", "executors/types": "backends/types", "executors/events": "backends/events", "executors/claude": "backends/claude", "executors/tool-broker": "backends/tool-broker", "executors/codex": "backends/codex", "executors/backend": "backends/backend"};
+const layout={"atomic":"state/atomic","cli": "cli/cli", "doctor": "cli/doctor", "preview-next": "cli/preview-next", "next": "orchestration/next", "run": "orchestration/run", "supervisor": "orchestration/supervisor", "supervisor-worker": "orchestration/supervisor-worker", "supervisor-runtime": "orchestration/supervisor-runtime", "supervisor-policy": "orchestration/supervisor-policy", "supervisor-progress": "orchestration/supervisor-progress", "supervisor-watchdog": "orchestration/supervisor-watchdog", "recovery": "orchestration/recovery", "crash-recovery": "orchestration/crash-recovery", "follow-up": "orchestration/follow-up", "decision-context": "orchestration/decision-context", "decision-schema": "orchestration/decision-schema", "feedback": "orchestration/feedback", "failure-diagnosis": "orchestration/failure-diagnosis", "role-runner": "agents/role-runner", "role-limits": "agents/role-limits", "native-tools": "agents/native-tools", "implementation-handoff": "agents/implementation-handoff", "acceptance": "acceptance/acceptance", "coverage": "acceptance/coverage", "scope-audit": "acceptance/scope-audit", "plan-artifact": "acceptance/plan-artifact", "plan-syntax": "acceptance/plan-syntax", "plan-preflight": "acceptance/plan-preflight", "plan-batches": "acceptance/plan-batches", "plan-reuse": "acceptance/plan-reuse", "review-evidence": "acceptance/review-evidence", "success-marker": "acceptance/success-marker", "verification": "verification/verification", "verification-tools": "verification/verification-tools", "verification-recovery": "verification/verification-recovery", "browser": "verification/browser", "browser-actions": "verification/browser-actions", "web": "verification/web", "errors": "runtime/errors", "process": "runtime/process", "process-scope": "runtime/process-scope", "permissions": "runtime/permissions", "isolation": "runtime/isolation", "command-runner": "runtime/command-runner", "service-runner": "runtime/service-runner", "static-server": "runtime/static-server", "deadline-timer": "runtime/deadline-timer", "task-environment": "runtime/task-environment", "dependencies": "runtime/dependencies", "workspace": "workspace/workspace", "project": "workspace/project", "delivery": "delivery/delivery", "run-store": "state/run-store", "runtime-metrics": "state/runtime-metrics", "checkpoint": "state/checkpoint", "operator-observations": "state/operator-observations", "executors/output": "backends/output", "executors/types": "backends/types", "executors/events": "backends/events", "executors/claude": "backends/claude", "executors/tool-broker": "backends/tool-broker", "executors/codex": "backends/codex", "executors/backend": "backends/backend"};
 const src=fileURLToPath(new URL('../../src/',import.meta.url));
 const hash=value=>createHash('sha256').update(value).digest('hex');
-async function manifest(root){
+async function manifest(root,sizes,capture){
  const files={};
  async function walk(dir){for(const e of (await fs.readdir(dir,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){
   const f=path.join(dir,e.name);
   if(e.isDirectory())await walk(f);
-  else files[path.relative(root,f)]=hash(await fs.readFile(f))+':x'+((await fs.stat(f)).mode&0o111).toString(8).padStart(3,'0');
+  else {const bytes=await fs.readFile(f),mode=(await fs.stat(f)).mode,name=path.relative(root,f);files[name]=hash(bytes)+':x'+(mode&0o111).toString(8).padStart(3,'0');capture?.(name,bytes,mode&0o777);}
  }}
  await walk(root);return files;
 }
@@ -25,6 +25,8 @@ async function scenario(name,workerDirectory){
  const workerInput=workerDirectory?JSON.parse(await fs.readFile(path.join(workerDirectory,'request.json'),'utf8')):undefined;
  const root=workerDirectory??await fs.mkdtemp(path.join(tmpdir(),'avenrail-loop-')),workspaces=[];
  const routed=name.startsWith('routing-');
+ const reviewAttachments=process.argv.includes('--review-attachments');
+ let reviewedAttachments;
  const reviewResume=name==='role-review-resume';
  const supervisorObserve=name.startsWith('supervisor-observe-');
  const intentRetry=name.startsWith('intent-retry-');
@@ -33,7 +35,7 @@ async function scenario(name,workerDirectory){
  const diagnosticRecovery=name.startsWith('scope-probe-auto-recovery');
  const observationProbe=name==='scope-probe-observe',observationViews=[];
  const probeCommands=[],probeSnapshots=[];
- let invalidScopeDecision,priorDefinitionSelection;
+ let invalidScopeDecision;
  const reviewEvents=[];
  let injectedRoleFailure=false;
  const schemaCheckpoint=name==='schema-checkpoint'||name==='routing-schema-checkpoint';
@@ -61,7 +63,7 @@ async function scenario(name,workerDirectory){
  if(omission||scopeCase||planningTimeout||failureRole==='verifier')requirements.push({id:'R2',text:'Preserve input.',sourceQuote:'Preserve input.',evidenceKind:'behavior'});
  const unlimitedResume=name==='unlimited-resume';
  const probeSteps=diagnosticRecovery?['delegate','verify','verify','stop']:observationProbe?['delegate','observe','observe','finalize','verify','finalize','stop']:name==='scope-probe-complete'?['delegate','verify','finalize','verify','finalize','stop']:['delegate','verify','finalize','stop'];
- const steps=intentRetry?['delegate','verify','verify','stop']:supervisorObserve?['delegate','verify','verify','finalize','stop']:scopeProbe?probeSteps:failureRole==='executor'?['delegate','stop']:failureRole==='verifier'?['delegate','verify','stop']:name==='live-return-to-controller'?['delegate','delegate','verify','finalize']:name==='routing-quality'?['delegate','delegate','verify','finalize']:name==='plan-stall'?['delegate','verify','inspect','verify','verify','verify']:name==='plan-feedback-repair'?['delegate','verify','verify','finalize']:name==='audit-only'?['delegate','verify','stop']:name==='audit-repair'?['delegate','delegate','verify','finalize']:name==='scope-missing'?['delegate','stop']:name==='scope-repair'?['delegate','delegate','verify','finalize']:unlimitedResume?['delegate','delegate','verify','finalize']:name==='no-contract'?['delegate','stop']:(name==='stale'||name==='syntax-repair')?['delegate','verify','verify','finalize','stop']:name==='downgrade'?['delegate','verify','delegate','stop']:['delegate','verify','finalize','stop'];
+ const steps=intentRetry?['delegate','verify','verify','stop']:supervisorObserve?['delegate','verify','verify','finalize','stop']:scopeProbe?probeSteps:failureRole==='executor'?['delegate','stop']:failureRole==='verifier'?['delegate','verify','stop']:name==='live-return-to-controller'?['delegate','delegate','verify','finalize']:name.startsWith('routing-quality')?['delegate','delegate','verify','finalize']:name==='plan-stall'?['delegate','verify','inspect','verify','verify','verify']:name==='plan-feedback-repair'?['delegate','verify','verify','finalize']:name==='audit-only'?['delegate','verify','stop']:name==='audit-repair'?['delegate','delegate','verify','finalize']:name==='scope-missing'?['delegate','stop']:name==='scope-repair'?['delegate','delegate','verify','finalize']:unlimitedResume?['delegate','delegate','verify','finalize']:name==='no-contract'?['delegate','stop']:(name==='stale'||name==='syntax-repair')?['delegate','verify','verify','finalize','stop']:name==='downgrade'?['delegate','verify','delegate','stop']:['delegate','verify','finalize','stop'];
  if(name==='verifier-protocol-repeat')steps.splice(2,steps.length,'stop');
  if(definitionRecovery)steps.splice(0,steps.length,'delegate','verify','verify','verify','verify','verify','stop');
  let executorWorkspace;let index=workerInput?.resumeId?2:0,verifiers=0,executors=0,state,leasesReleased=0,commands=0,syntaxProbes=0;const roles=[],requestTrace=[];
@@ -85,8 +87,13 @@ async function scenario(name,workerDirectory){
   if(request.argv[1]==='--check')syntaxProbes++;else if(path.basename(input.logDir??'')!=='interpreter-probes')commands++; // Parse-only diagnostics are not product checks.
   if(scopeProbe&&request.argv[1]==='app.mjs')probeCommands.push(request.argv[2]);
   const r=spawnSync(request.argv[0],request.argv.slice(1),{cwd:request.cwd,encoding:'utf8',timeout:5000});
-  const stdoutFile=path.join(root,'command-'+Date.now()+'-'+Math.random()+'.log');await fs.writeFile(stdoutFile,r.stdout??'');
-  input.onStop(true);return {argv:request.argv,stdoutFile,exit:{code:r.status},stdout:r.stdout,stderr:r.stderr,timedOut:Boolean(r.error)};
+  const logDir=input.logDir && path.join(input.logDir,randomUUID());
+  const stdoutFile=logDir && path.join(logDir,'stdout.log'),stderrFile=logDir && path.join(logDir,'stderr.log');
+  if(logDir){
+   await fs.mkdir(logDir,{recursive:true});
+   await Promise.all([fs.writeFile(stdoutFile,r.stdout??''),fs.writeFile(stderrFile,r.stderr??'')]);
+  }
+  input.onStop(true);return {argv:request.argv,stdoutFile,stderrFile,exit:{code:r.status},stdout:r.stdout,stderr:r.stderr,timedOut:Boolean(r.error)};
  };
  async function execute(input){
   const role=path.basename(input.dir).replace(/^\d+-/,'');roles.push(role);requestTrace.push({role,promptBytes:Buffer.byteLength(input.prompt,'utf8'),sandbox:input.sandbox,scoped:input.scoped,loopback:input.loopback,threadId:input.threadId??null,hasSchema:Boolean(input.schema),model:input.model??null,unlimited:input.deadline===Infinity});let response;
@@ -133,6 +140,7 @@ async function scenario(name,workerDirectory){
    }
    if(name==='reuse-tampered'&&index===2){const runRoot=path.resolve(input.dir,'../..');await fs.appendFile(path.join(runRoot,'verifications',response.reuseVerificationId,'plan.json'),' ');}
    if(name==='routing-quality'&&index===2)Object.assign(response,{nextExecutor:'claude',reason:'Repair the missing implementation',expectedObservation:'app.mjs exists',evidenceRefs:state.qualityEvidence});
+   if(name==='routing-quality-verifier'&&index===2)Object.assign(response,{nextBinding:'verifier:1',reason:'Use the second verification model on repaired output',expectedObservation:'app.mjs exists',evidenceRefs:state.qualityEvidence});
    if(name==='auto-forged')response.origin='controller-authorized-follow-up';
   }else if(role==='controller-format'&&invalidScopeDecision){
    // A repeated invalid selection must be rejected after a confirmed native stop.
@@ -155,7 +163,7 @@ async function scenario(name,workerDirectory){
    response={contractProblems:[],deliverables:[{deliverableId:'product',present,artifactKind:present?(design?'document':'implementation'):'document',evidencePaths:present?[expected]:[],reason:present?'Read the requested artifact':'Only audit output exists; executable artifact is missing'}]};
   }else if(role==='executor'){
    executorWorkspace=input.work;executors++;
-   if(name==='routing-quality'&&executors===1||name==='audit-only'||name==='audit-repair'&&executors===1||name==='staged-delivery-no-source'){
+   if(name.startsWith('routing-quality')&&executors===1||name==='audit-only'||name==='audit-repair'&&executors===1||name==='staged-delivery-no-source'){
     if(name==='staged-delivery-no-source')await fs.unlink(path.join(input.work,'app.mjs'));
     await fs.writeFile(path.join(input.work,'scope-audit.json'),JSON.stringify({complete:false}));
     response='Audit complete; implementation claimed ready';
@@ -236,17 +244,9 @@ async function scenario(name,workerDirectory){
      if(diagnosticRecovery&&verifiers===1&&(c.requirementIds[0]==='R1'||name.endsWith('-incomplete'))){
       c.expectedStdout='BROKEN_CHECKER';
      }
+     if(definitionRecovery&&process.argv.includes('--failed-diagnostic')&&assigned.length===1)c.expectedStdout='missing';
      if(name==='scope-probe-overreach')c.requirementIds=['R2'];
     }
-   }
-   if(process.argv.includes('--sealed-definitions')&&name==='scope-probe-complete'&&assigned.length===2){
-    const options=JSON.parse(input.prompt.split('\nOPTIONAL PRIOR CHECK DEFINITIONS\n')[1].split('\n')[0]);
-    const group=options.find(o=>o.requirementIds.length===1&&o.requirementIds[0]==='R1');
-    const pick=group.checks.find(c=>c.id==='check-R1'),file=path.join(input.scratch,pick.checkFile);
-    const earlier=JSON.parse(await fs.readFile(group.planRef,'utf8')),offered=JSON.parse(await fs.readFile(file,'utf8'));
-    priorDefinitionSelection={same:JSON.stringify(earlier.checks[0])===JSON.stringify(offered),
-     unassessed:group.unassessedRequirementIds,priorRequest:group.priorRequest,checkFile:pick.checkFile};
-    plan.checks=[{checkFile:pick.checkFile},...plan.checks.filter(c=>c.id!=='check-R1')];
    }
    if(name==='syntax-repair')plan.checks[0].argv=verifiers===1?[process.execPath,'-e','const broken = /unterminated(;']:[process.execPath,'--input-type=module','-e',"await import('./app.mjs')"];
    if(fragmentPlanning){
@@ -276,6 +276,26 @@ async function scenario(name,workerDirectory){
      const {definition,observation}=JSON.parse(await fs.readFile(row.file,'utf8'));
      if(definition && (definition.id!==row.check||observation.verificationId!==reviewInputs.verificationId))throw Error('Wrong sealed evidence');
     }
+    if(reviewAttachments){
+     const reviewDir=path.dirname(reviewInputs.deliveryAttachmentIndex);
+     const staging=path.dirname(reviewDir);
+     const runRoot=path.resolve(input.dir,'../..');
+     const published=path.join(runRoot,'delivery-'+reviewInputs.verificationId);
+     if(input.sandbox!=='read-only'||!input.readRoots.includes(staging))throw Error('Coverage has no scoped read access to staged delivery');
+     if(await fs.stat(published).then(()=>true,()=>false)||await fs.stat(path.join(staging,'report.json')).then(()=>true,()=>false))
+      throw Error('Delivery was published before coverage approval');
+     reviewedAttachments=JSON.parse(await fs.readFile(reviewInputs.deliveryAttachmentIndex,'utf8'));
+     for(const key of ['candidateId','contractDigest','verificationId','planDigest']){
+      if(reviewedAttachments[key]!==reviewInputs[key])throw Error('Unbound staged attachments');
+     }
+     const planned=JSON.parse(await fs.readFile(path.join(reviewDir,reviewedAttachments.plan),'utf8'));
+     const packed=reviewedAttachments.checks.find(check=>check.check==='check-R1');
+     const record=JSON.parse(await fs.readFile(path.join(reviewDir,packed.record),'utf8'));
+     if(record.record.status!=='PASS'||!planned.checks.some(check=>check.id===packed.replay[4])||
+        await fs.readFile(path.join(reviewDir,packed.logs[0]),'utf8')!=='2\n')
+      throw Error('Coverage did not receive the executed check and attachment');
+     if(name==='routing-attachment-tampered')await fs.appendFile(path.join(reviewDir,packed.logs[0]),'changed');
+    }
    }
    const bindingSchema=quotedSchema?JSON.parse(input.prompt.split('Return the review object directly.\n').at(-1)):undefined;
    response={readReceipt:unavailable?'':reviewInputs.readReceipt,unreadInputs:unavailable?[sourceRoot]:[],
@@ -295,7 +315,7 @@ async function scenario(name,workerDirectory){
   'node:fs':{constants:fsConstants,promises:mappedFs,realpathSync},'node:path':{default:path},'node:url':{fileURLToPath},'node:crypto':{createHash,randomUUID},'node:child_process':{spawn},
   './verification-tools.js':{collectOfflinePage:async()=>{throw Error('Unexpected offline-page fixture');},planSchema:{required:['checks'],properties:{checks:{items:{required:['id'],properties:{id:{type:'string'}}}}}},webCheck:async()=>{throw Error('Unexpected web fixture');}},
   './command-runner.js':{commandRunner},
-  './project.js':{fileIdentity:(bytes,mode)=>hash(bytes)+':x'+(mode&0o111).toString(8).padStart(3,'0'),contentManifest:files=>Object.fromEntries(Object.entries(files).map(([k,v])=>[k,v.split(':')[0]])),copySnapshot:(from,to)=>fs.cp(from,to,{recursive:true}),digest:hash,fileManifest:manifest,projectFacts:async project=>({files:await manifest(project)}),sameFiles:(a,b)=>JSON.stringify(a)===JSON.stringify(b),copyInput:async(from,to)=>{await fs.cp(from,to,{recursive:true});return {source:from,head:null,gitStatus:null,metadataStatus:'NO_GIT',omissions:[],files:await manifest(to)};},writePatch:async(work,destination,run)=>{const result=await run({argv:['git','diff','--no-index','--binary','--','baseline','project'],cwd:work,timeoutMs:5000});if(![0,1].includes(result.exit.code))throw Error(result.stderr);await fs.writeFile(destination,result.stdout);return {bytes:Buffer.byteLength(result.stdout),sha256:hash(result.stdout),rawRef:result.stdoutFile,apply:'git apply -p2 change.patch'};},observeInput:async root=>({files:await manifest(root),head:null,gitStatus:null,metadataStatus:'NO_GIT'})},
+  './project.js':{fileIdentity:(bytes,mode)=>hash(bytes)+':x'+(mode&0o111).toString(8).padStart(3,'0'),contentManifest:files=>Object.fromEntries(Object.entries(files).map(([k,v])=>[k,v.split(':')[0]])),copySnapshot:(from,to)=>fs.cp(from,to,{recursive:true}),digest:hash,fileManifest:manifest,projectFacts:async project=>({files:await manifest(project)}),sameFiles:(a,b)=>Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(name=>a[name]===b[name]),copyInput:async(from,to)=>{await fs.cp(from,to,{recursive:true});return {source:from,head:null,gitStatus:null,metadataStatus:'NO_GIT',omissions:[],files:await manifest(to)};},writePatch:async(work,destination,run)=>{const result=await run({argv:['git','diff','--no-index','--binary','--','baseline','project'],cwd:work,timeoutMs:5000});if(![0,1].includes(result.exit.code))throw Error(result.stderr);await fs.writeFile(destination,result.stdout);return {bytes:Buffer.byteLength(result.stdout),sha256:hash(result.stdout),rawRef:result.stdoutFile,apply:'git apply -p2 change.patch'};},observeInput:async root=>({files:await manifest(root),head:null,gitStatus:null,metadataStatus:'NO_GIT'})},
   './executors/backend.js':{getBackend:id=>({id,execute:async input=>{
    if(schemaCheckpoint&&input.dir.endsWith('-coverage')&&JSON.parse(await fs.readFile(input.schema,'utf8')).properties.requirements.items.anyOf){
     roles.push('coverage');
@@ -314,7 +334,7 @@ async function scenario(name,workerDirectory){
    }
    const r=await execute(input);r.backend=id;if(r.status==='DEADLINE')return r;const stream=await fs.readFile(path.join(input.dir,'stdout.jsonl'),'utf8');r.outputMessage=JSON.parse(stream.trim()).item.text;return r;}})},
   './executors/codex.js':{execute,codexPath:process.execPath},'./process.js':{monitorOwned:()=>{}},
-  './workspace.js':{acquireLease:async()=>({release:async()=>{leasesReleased++;}}),assertControlLocation:async()=>{}},'./run.js':{atomic:persist}
+  './workspace.js':{acquireLease:async()=>({release:async()=>{leasesReleased++;}}),assertControlLocation:async()=>{}},'./atomic.js':{atomic:persist}
  };
  const modules=new Map();
  const loading=new Map();
@@ -395,7 +415,7 @@ async function scenario(name,workerDirectory){
     ...routed?{rolePolicy:{version:1,maxCalls:26,maxSwitches:2,independentReview:name!=='routing-quality',independentRepairReview:false,
         allow:{codex:['source','task-evidence'],claude:['source','task-evidence']},roles:{
           controller:(name==='routing-fallback'?['claude','codex']:['codex']).map(backend=>({backend})),
-          executor:[{backend:'codex'},{backend:'claude'}],verifier:[{backend:'claude'}],reviewer:[{backend:name==='routing-conflict'?'codex':'claude'}],supervisor:[{backend:'codex'}]}}}
+          executor:[{backend:'codex'},{backend:'claude'}],verifier:name==='routing-quality-verifier'?[{backend:'claude',model:'first'},{backend:'claude',model:'second'}]:[{backend:'claude'}],reviewer:[{backend:name==='routing-conflict'?'codex':'claude'}],supervisor:[{backend:'codex'}]}}}
         :{executor:name.startsWith('claude-')?'claude':'codex'},dataDir,...workerInput});
   if(workerDirectory){
    await atomic(path.join(workerDirectory,'result.json'),{id:result.id,status:result.status,stopConfirmed:result.stopConfirmed,error:result.error});
@@ -444,6 +464,12 @@ async function scenario(name,workerDirectory){
    result=await entry.namespace.runNext({prompt:'',resumeId:result.id,maxSeconds:60,dataDir,supervisorCoverageRetry:result.configurationBlock?.requestKey});
   }
   const saved=JSON.parse(await fs.readFile(runFile,'utf8'));
+  if(reviewAttachments&&result.delivery){
+   for(const [file,expected] of Object.entries(reviewedAttachments.files)){
+    const bytes=await fs.readFile(path.join(result.delivery,'review',file));
+    if(hash(bytes)!==expected)throw Error('Published attachment differs from the file supplied for coverage');
+   }
+  }
   const metrics=await fs.readFile(path.join(result.root,'metrics.json'),'utf8').then(JSON.parse).catch(()=>null);
   let probe;
   if(scopeProbe){
@@ -453,14 +479,17 @@ async function scenario(name,workerDirectory){
     for(const child of names.filter(e=>e.isDirectory())){
      const file=path.join(dir,child.name,'report.json');
      const report=await fs.readFile(file,'utf8').then(JSON.parse).catch(e=>{if(e.code!=='ENOENT')throw e;});
-     if(report)records.push(report);
+     if(report){
+      if(report.planRef)report.sealedChecks=JSON.parse(await fs.readFile(report.planRef,'utf8')).checks;
+      records.push(report);
+     }
     }
     return records;
    }
    probe={commands:probeCommands,snapshots:probeSnapshots,observationViews,candidateReports:await reports(path.join(result.root,'observations')),diagnostics:await reports(path.join(result.root,'diagnostics')),
     formal:await reports(path.join(result.root,'verifications'))};
   }
-  return {probe,priorDefinitionSelection,definitionStops:definitionRecovery?saved.calls.filter(c=>c.emptyPlanTimeoutKey).map(c=>({key:c.emptyPlanTimeoutKey,scope:c.definitionTimeout,recovery:c.recoveryDecision?.action})):undefined,fragmentCalls,pendingBeforeResume,reviewEvents,recoveryDecisions:saved.calls.filter(c=>c.recoveryDecision).map(c=>c.recoveryDecision),planningRecovery,planningCalls,suppressed,blockedCheckpoint,configurationBlock:result.configurationBlock,candidateId:result.candidateId,handoffs,routeCalls:saved.calls.map(c=>c.route).filter(Boolean),routeChanges:saved.routeChanges,rejections:saved.routing?.rejections,error:saved.error,status:result.status,savedStatus:saved.status,stoppedBeforeResume,unlimited:saved.unlimited,model:saved.executorModel,executors,verifiers,commands,syntaxProbes,executorBackend:saved.executorBackend,executorSession:saved.executorSession,planRecords:saved.planRecords,contractDigest:saved.acceptanceContract?.digest,
+  return {probe,reviewedAttachments:reviewedAttachments?.verificationId,definitionStops:definitionRecovery?saved.calls.filter(c=>c.emptyPlanTimeoutKey).map(c=>({key:c.emptyPlanTimeoutKey,scope:c.definitionTimeout,recovery:c.recoveryDecision?.action})):undefined,fragmentCalls,pendingBeforeResume,reviewEvents,recoveryDecisions:saved.calls.filter(c=>c.recoveryDecision).map(c=>c.recoveryDecision),planningRecovery,planningCalls,suppressed,blockedCheckpoint,configurationBlock:result.configurationBlock,candidateId:result.candidateId,handoffs,routeCalls:saved.calls.map(c=>c.route).filter(Boolean),routeChanges:saved.routeChanges,rejections:saved.routing?.rejections,error:saved.error,status:result.status,savedStatus:saved.status,stoppedBeforeResume,unlimited:saved.unlimited,model:saved.executorModel,executors,verifiers,commands,syntaxProbes,executorBackend:saved.executorBackend,executorSession:saved.executorSession,planRecords:saved.planRecords,contractDigest:saved.acceptanceContract?.digest,
    originalUnchanged:originalRepo?JSON.stringify(originalFiles)===JSON.stringify(await manifest(originalRepo)):null,
    patchExists:result.delivery?await fs.stat(path.join(result.delivery,'change.patch')).then(s=>s.size>0,()=>false):false,
    metricsWarning:saved.metricsWarning??null,roles,requestTrace,metrics,stopConfirmed:result.stopConfirmed,leasesReleased,partial:result.partial??null,
@@ -475,9 +504,11 @@ async function scenario(name,workerDirectory){
 if(process.argv.includes('--schema-worker')){
  await scenario('schema-checkpoint',process.argv[2]);
 }else{
-const names=process.argv.includes('--verifier-protocol')?['verifier-protocol-repair','verifier-protocol-repeat']:process.argv.includes('--intent-retry')?['intent-retry-new','intent-retry-same']:process.argv.includes('--supervisor-observe')?['supervisor-observe-complete','supervisor-observe-budget']:process.argv.includes('--role-supervision')?['role-supervision-executor','role-supervision-verifier','role-supervision-coverage','role-review-resume']:process.argv.includes('--verifier-timeout')?['verifier-empty-timeout']:process.argv.includes('--schema-checkpoint')?['schema-checkpoint','routing-schema-checkpoint']:process.argv.includes('--greenfield-patch')?['greenfield-managed-patch','happy']:process.argv.includes('--live-supervisor')?['live-return-to-controller']:process.argv.includes('--review-inputs')?['review-access-blocked','review-access-retry']:process.argv.includes('--routes')?['routing-success','routing-fallback','routing-quality','routing-conflict','routing-unknown-stop']:process.argv.includes('--staged-delivery')?['staged-delivery-valid','staged-delivery-bad-patch','staged-delivery-no-source']:['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--completion')?['plan-stall','plan-feedback-repair','audit-only','audit-repair','document-audit','scope-missing','scope-repair','unlimited-resume','syntax-repair','auto-happy','auto-design','auto-omission','auto-fail','auto-stop-unconfirmed','auto-partial','auto-budget','auto-disabled','reuse-repair','reuse-guard','reuse-tampered','claude-loop','claude-repair','claude-existing-repo']:[]),...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
+const names=process.argv.includes('--verifier-protocol')?['verifier-protocol-repair','verifier-protocol-repeat']:process.argv.includes('--intent-retry')?['intent-retry-new','intent-retry-same']:process.argv.includes('--supervisor-observe')?['supervisor-observe-complete','supervisor-observe-budget']:process.argv.includes('--role-supervision')?['role-supervision-executor','role-supervision-verifier','role-supervision-coverage','role-review-resume']:process.argv.includes('--verifier-timeout')?['verifier-empty-timeout']:process.argv.includes('--schema-checkpoint')?['schema-checkpoint','routing-schema-checkpoint']:process.argv.includes('--greenfield-patch')?['greenfield-managed-patch','happy']:process.argv.includes('--live-supervisor')?['live-return-to-controller']:process.argv.includes('--review-inputs')?['review-access-blocked','review-access-retry']:process.argv.includes('--routes')?['routing-success','routing-fallback','routing-quality','routing-quality-verifier','routing-conflict','routing-unknown-stop']:process.argv.includes('--staged-delivery')?['staged-delivery-valid','staged-delivery-bad-patch','staged-delivery-no-source']:['happy','design','omission','no-contract','stale','downgrade',...(process.argv.includes('--completion')?['plan-stall','plan-feedback-repair','audit-only','audit-repair','document-audit','scope-missing','scope-repair','unlimited-resume','syntax-repair','auto-happy','auto-design','auto-omission','auto-fail','auto-stop-unconfirmed','auto-partial','auto-budget','auto-disabled','reuse-repair','reuse-guard','reuse-tampered','claude-loop','claude-repair','claude-existing-repo']:[]),...(process.argv.includes('--p1')?['stop-unconfirmed','partial-artifact','persistence-error','existing-repo','metrics-write-error','source-changed']:[])];
 const probeCases=process.argv.includes('--diagnostic-recovery')?['scope-probe-auto-recovery','scope-probe-auto-recovery-incomplete']:process.argv.includes('--definition-recovery')?['scope-probe-definition-recovery']:process.argv.includes('--sealed-definitions')?['scope-probe-complete']:['scope-probe-complete','scope-probe-fails','scope-probe-unknown','scope-probe-duplicate','scope-probe-overreach'];
 const cases=process.argv.includes('--browser-handoff')?['auto-browser-handoff','auto-browser-handoff-unconfirmed']:process.argv.includes('--observe-probe')?['scope-probe-observe']:process.argv.includes('--scope-probe')?probeCases:process.argv.includes('--verifier-fragments')?['verifier-fragment-completes','verifier-fragment-stalls']:names;
-const result={};for(const name of cases)result[name]=await scenario(name);
+const result={};
+for(const name of process.argv.includes('--review-attachments')?['routing-success','routing-attachment-tampered']:cases)
+ result[name]=await scenario(name);
 console.log(JSON.stringify(result));
 }

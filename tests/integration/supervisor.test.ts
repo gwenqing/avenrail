@@ -15,9 +15,9 @@ import {validateScopeAudit} from '../../src/acceptance/scope-audit.js';
 import {validateCandidateReadiness} from '../../src/agents/implementation-handoff.js';
 
 test('runtime repair permits orchestration fixes but protects gates, existing tests, packages and supervision',()=>{
-    const before={'src/orchestration/next.ts':'old','src/acceptance/coverage.ts':'gate','tests/existing.test.ts':'test','package.json':'dependencies'};
-    assert.deepEqual(runtimeRepairChanges(before,{...before,'src/orchestration/next.ts':'new'}),['src/orchestration/next.ts']);
-    for(const file of ['src/acceptance/coverage.ts','src/state/run-store.ts','src/state/checkpoint.ts','src/runtime/permissions.ts','src/verification/verification-tools.ts',
+    const before={'src/orchestration/feedback.ts':'old','src/acceptance/coverage.ts':'gate','tests/existing.test.ts':'test','package.json':'dependencies'};
+    assert.deepEqual(runtimeRepairChanges(before,{...before,'src/orchestration/feedback.ts':'new'}),['src/orchestration/feedback.ts']);
+    for(const file of ['src/orchestration/next.ts','src/cli/cli.ts','src/verification/group-evidence.ts','src/orchestration/new.ts','src/acceptance/coverage.ts','src/state/run-store.ts','src/state/checkpoint.ts','src/runtime/permissions.ts','src/verification/verification-tools.ts',
         'src/orchestration/supervisor.ts','src/orchestration/supervisor-runtime.ts','src/acceptance/scope-audit.ts','src/agents/implementation-handoff.ts',
         'src/acceptance/plan-preflight.ts','tests/existing.test.ts','package.json']){
         assert.throws(()=>runtimeRepairChanges(before,{...before,[file]:'changed'}),/protected file/);

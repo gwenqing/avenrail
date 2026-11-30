@@ -50,8 +50,7 @@ test('an interrupted Verifier can review partial checks and seal them in the man
  await fs.writeFile(path.join(initial.scratch,'item-second.json'),'{"id":"unfinished",');
 
  const candidateId='label-candidate';
- const stopped:{status:string;stopConfirmed:boolean;planDraft?:unknown;planFragments?:RolePreparation['priorPlanFragments']}=
-  {status:'DEADLINE',stopConfirmed:true};
+ const stopped:import('../../src/backends/types.js').NativeResult={status:'DEADLINE',work:root,stopConfirmed:true};
  await collectRoleDraft(initial,stopped,candidateId);
  assert.equal(stopped.planDraft,undefined);
  assert.ok(stopped.planFragments);

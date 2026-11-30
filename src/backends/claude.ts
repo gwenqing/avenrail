@@ -41,6 +41,7 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
   let clearDeadline:(()=>void)|undefined,outputPoll:NodeJS.Timeout|undefined,error:unknown;
   const local=new AbortController();
   const stop=()=>{local.abort();if(owned)void owned.stop().catch(e=>{error??=e;});};
+  let ownsConfig=false;
   const configFile=path.join(input.dir,'mcp-private.json'),settingsFile=path.join(input.dir,'claude-settings.json');
   try {
     const launch=input.connection?modelLaunch('claude',input.connection):undefined;
@@ -63,7 +64,8 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
       return request=>native({...request,network:input.dependencyNetwork?(input.loopback?'task':'dependencies'):input.loopback?'loopback':'none'});
     });
     broker=await openToolBroker({work:input.work,deadline:input.deadline,signal:local.signal,createRunner,logFile:path.join(input.dir,'tools.jsonl')});
-    await fs.writeFile(configFile,JSON.stringify({mcpServers:{avenrail:broker.config}}),{flag:'wx',mode:0o600});
+    const config=await fs.open(configFile,'wx',0o600);ownsConfig=true;
+    try{await config.writeFile(JSON.stringify({mcpServers:{avenrail:broker.config}}));}finally{await config.close();}
     await fs.writeFile(settingsFile,JSON.stringify({disableAllHooks:true,enabledPlugins:{},permissions:{defaultMode:'dontAsk'}}),{flag:'wx',mode:0o600});
     const argv=claudeArguments({maxBudgetUsd:input.maxBudgetUsd,configFile,settingsFile,schema,threadId:input.threadId,model:input.model});
     // Parse the full security argv without a prompt/model call. Version is the
@@ -97,11 +99,11 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
     await drain;
     for(const handle of [stdout,stderr])if(handle)await handle.close().catch(e=>{error??=e;});
     // Ephemeral broker credentials are never part of a durable report or delivery.
-    await fs.rm(configFile,{force:true}).catch(e=>{error??=e;});
+    if(ownsConfig)await fs.rm(configFile,{force:true}).catch(e=>{error??=e;});
   }
   let raw='',diagnostic='';
-  try{raw=await fs.readFile(path.join(input.dir,'stdout.jsonl'),'utf8');}catch{}
-  try{diagnostic=await fs.readFile(path.join(input.dir,'stderr.log'),'utf8');}catch{}
+  try{if(stdout)raw=await fs.readFile(path.join(input.dir,'stdout.jsonl'),'utf8');}catch{}
+  try{if(stderr)diagnostic=await fs.readFile(path.join(input.dir,'stderr.log'),'utf8');}catch{}
   const parsed=claudeOutput(raw,Boolean(input.schema),input.threadId);
   facts.threadId=parsed.threadId;facts.usage=parsed.usage;facts.reportedCostUsd=parsed.reportedCostUsd;facts.outputMessage=parsed.outputMessage;
   facts.malformed=parsed.malformed;facts.nativeDiagnostics=parsed.errors;facts.end=new Date().toISOString();

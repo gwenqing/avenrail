@@ -1,10 +1,11 @@
+import {browserProgress} from '../verification/browser-retry.js';
 import {randomUUID} from 'node:crypto';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
-import {atomic} from '../orchestration/run.js';
+import {atomic} from '../state/atomic.js';
 
 /** Split the current executed evidence by check. The receipt identifies this read-only index, not a verdict. */
-export async function writeCoverageInputs(dir:string, plan:any, report:any) {
+export async function writeCoverageInputs(dir:string, plan:any, report:any, deliveryAttachmentIndex?:string) {
     const readReceipt = randomUUID();
     const folder = await fs.mkdtemp(path.join(dir, 'review-input-'));
     const definitions = new Map(plan.checks.map((check:any) => [check.id, check]));
@@ -16,7 +17,7 @@ export async function writeCoverageInputs(dir:string, plan:any, report:any) {
     }
     const indexFile = path.join(folder, 'index.json');
     const {candidateId, contractDigest, verificationId, planDigest} = report;
-    await atomic(indexFile, {candidateId, contractDigest, verificationId, planDigest, readReceipt, checks});
+    await atomic(indexFile, {candidateId, contractDigest, verificationId, planDigest, readReceipt, checks, deliveryAttachmentIndex});
     return {indexFile, readReceipt};
 }
 
@@ -52,29 +53,36 @@ export function priorPassingCheckRefs(history:any[],contractDigest:string|undefi
 }
 
 /** Keep recently unsuccessful interactions visible when repairing a later step in the same flow. */
-export function recentFailedSteps(history: any[], candidateId: string, contractDigest: string | undefined) {
+export function recentFailedSteps(history: any[], candidateId: string, contractDigest: string | undefined, environment?: string) {
     const failures = [];
     const seen = new Set<string>();
     for (const entry of history.slice(-20).reverse()) {
         const report = entry.result;
-        if (!report?.verificationId || !report.planRef || report.candidateId !== candidateId ||
+        const diagnostic = report?.purpose === 'DIAGNOSTIC';
+        if (diagnostic && (!environment || report.environment !== environment || !report.diagnosticId)) continue;
+        if ((!diagnostic && !report?.verificationId) || !report.planRef || report.candidateId !== candidateId ||
             report.contractDigest !== contractDigest) continue;
         for (const check of report.observations ?? []) {
-            if (check.status !== 'FAIL' || check.verificationId !== report.verificationId ||
+            if (check.status !== 'FAIL' || (diagnostic ? check.purpose !== 'DIAGNOSTIC' || check.diagnosticId !== report.diagnosticId : check.verificationId !== report.verificationId) ||
                 check.planDigest !== report.planDigest || check.candidateId !== candidateId ||
                 check.contractDigest !== contractDigest || !Array.isArray(check.observations)) continue;
             const steps = check.observations.filter((s: any) => typeof s.action === 'string');
             const index = steps.findIndex((s: any) => s.status === 'FAIL' || s.status === 'ERROR');
             if (index < 0) continue;
             const step = steps[index];
-            const key = JSON.stringify([check.check, step.action, step.selector, step.expected]);
+            const precedingActions = steps.slice(Math.max(0, index - 4), index).map((s: any) =>
+                ({action: s.action, selector: String(s.selector ?? '').slice(0, 100), value: String(s.value ?? '').slice(0, 100),
+                    actual: JSON.stringify(s.actual)?.slice(0, 200)}));
+            const actual = JSON.stringify(step.actual)?.slice(0, 400);
+            const progress=check.method==='browser'?(check.browserProgress??browserProgress(check)):undefined;
+            const key = JSON.stringify([progress,check.check, step.action, step.selector, step.value, step.expected, actual, precedingActions]);
             if (seen.has(key)) continue;
             seen.add(key);
             failures.push({planRef: report.planRef, verificationId: report.verificationId, check: check.check,
-                step: index + 1, action: step.action, selector: String(step.selector ?? '').slice(0, 150),
+                ...(diagnostic ? {diagnosticId: report.diagnosticId, reportRef: report.reportRef, requirementIds:check.requirementIds} : {}),
+                browserRetryReceipt:report.browserRetryReceipt,progress, actual, step: index + 1, action: step.action, value:String(step.value??'').slice(0,400), selector: String(step.selector ?? '').slice(0, 150),
                 expected: String(step.expected ?? '').slice(0, 400), error: String(step.error ?? check.error).slice(0, 600),
-                precedingActions: steps.slice(Math.max(0, index - 4), index).map((s: any) =>
-                    ({action: s.action, selector: String(s.selector ?? '').slice(0, 100), value: String(s.value ?? '').slice(0, 100)}))});
+                precedingActions});
             if (failures.length === 6) return failures;
         }
     }

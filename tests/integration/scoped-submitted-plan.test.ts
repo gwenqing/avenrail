@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {commandRunner} from '../../src/runtime/command-runner.js';
 import {promises as fs} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -38,7 +38,7 @@ test('a submitted partial plan can be executed for its exact diagnostic scope wi
   await fs.writeFile(path.join(prepared.scratch,'plan.json'),bytes);
   let ref=path.join(prepared.dir,'plan-artifact.json');
   if(scenario==='unconfirmed'){
-   const stopped:{stopConfirmed:boolean;planDraft?:{path:string}}={stopConfirmed:true};
+   const stopped:import('../../src/backends/types.js').NativeResult={status:'DEADLINE',work:root,stopConfirmed:true};
    await collectRoleDraft(prepared,stopped,candidateId);
    assert.ok(stopped.planDraft);ref=stopped.planDraft.path;
    await assert.rejects(fs.access(path.join(prepared.dir,'plan-artifact.json')),{code:'ENOENT'});
@@ -47,6 +47,7 @@ test('a submitted partial plan can be executed for its exact diagnostic scope wi
   }
   const receipt={candidateId,contractDigest:contract.digest,environment,...(scenario==='legacy'?{}:{intentDigest:verificationIntentDigest(decision)}),sha256:digest(await fs.readFile(ref)),ref};
   if(scenario==='tampered')await fs.appendFile(ref,' ');
+  const run=commandRunner({work:root,deadline:()=>deadline,signal,onStop:()=>{},logDir:path.join(root,'command-logs')});
   let plannerCalls=0,executions=0;
   const result=await executeVerification({
    state:{candidateId,acceptanceContract:contract,revision:1,deadline,inputManifest:null,
@@ -56,9 +57,7 @@ test('a submitted partial plan can be executed for its exact diagnostic scope wi
    model:async role=>{assert.equal(role,'verifier');plannerCalls++;return JSON.stringify(plan('fresh-a'));},
    command:async(argv,cwd,timeout)=>{
     assert.deepEqual(argv,[process.execPath,'entry.mjs','A']);executions++;
-    const child=spawnSync(process.execPath,argv.slice(1),{cwd,encoding:'utf8',timeout});
-    if(child.error)throw child.error;
-    return {exit:{code:child.status},stdout:child.stdout,stderr:child.stderr,timedOut:false};
+    return run({argv,cwd,timeoutMs:timeout,network:'none'});
    },
    verificationContext:()=>({}),lastModelWork:()=>prepared.modelWork,knownRawRefs:()=>[],
    onStop:()=>{},isStopped:()=>true,signal,metrics,
@@ -102,6 +101,7 @@ test('changing what the Controller wants to observe reruns planning on the same 
  const signal=new AbortController().signal,metrics=createRuntimeMetrics(undefined),deadline=Date.now()+30000;
  const runs:string[]=[],planners:string[]=[];
  const receipts: {candidateId:string;contractDigest:string;environment:string;ref:string;sha256:string;intentDigest?:string}[]=[];
+ const run=commandRunner({work:root,deadline:()=>deadline,signal,onStop:()=>{},logDir:path.join(root,'command-logs')});
  async function verify(request:string,expectedObservation:string|undefined,mode:'load'|'right'|'left',useReceipt=true){
   const decision={request,expectedObservation,verificationRequirementIds:['interaction']};
   const expected='position='+({load:0,right:1,left:-1}[mode]);
@@ -127,9 +127,7 @@ test('changing what the Controller wants to observe reruns planning on the same 
    },
    command:async(argv,cwd,timeout)=>{
     runs.push(argv[2]);
-    const child=spawnSync(argv[0],argv.slice(1),{cwd,encoding:'utf8',timeout});
-    if(child.error)throw child.error;
-    return {exit:{code:child.status},stdout:child.stdout,stderr:child.stderr,timedOut:false};
+    return run({argv,cwd,timeoutMs:timeout,network:'none'});
    },
   });
   assert.equal(result.kind,'diagnostic');if(result.kind!=='diagnostic')throw Error('Expected diagnostic');
@@ -143,6 +141,8 @@ test('changing what the Controller wants to observe reruns planning on the same 
  assert.equal(moved.submittedPlan,null);
  const cached=await verify(request,'After the requested arrow, the position changes.','right',false);
  assert.equal(cached.planDigest,moved.planDigest);assert.notEqual(cached.diagnosticId,moved.diagnosticId);
+ assert.notEqual(cached.observations[0].stdoutFile,moved.observations[0].stdoutFile);
+ assert.equal(await fs.readFile(cached.observations[0].stdoutFile,'utf8'),cached.observations[0].stdout);
  const changedRequest=await verify('Exercise the left arrow.', 'After the requested arrow, the position changes.','left');
  assert.notEqual(changedRequest.intentDigest,moved.intentDigest);assert.equal(changedRequest.submittedPlan,null);
  const exact=await verify(request,'Initial position is zero.','load');

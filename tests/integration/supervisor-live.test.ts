@@ -1,3 +1,4 @@
+import {stageTestRuntime} from '../fixtures/test-runtime.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {promises as fs} from 'node:fs';
@@ -5,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {runSupervisedWorker} from '../../src/orchestration/supervisor.js';
 import {canonicalRuntime} from '../../src/orchestration/supervisor-runtime.js';
-import {checkLiveAdvice,type LiveAdvice} from '../../src/orchestration/supervisor-live.js';
+import {checkLiveAdvice,delegationAdvice,currentVerificationDirective,recordSupervisorOrder,supervisorVerificationDecision,type LiveAdvice} from '../../src/orchestration/supervisor-live.js';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 
@@ -27,6 +28,28 @@ test('a live opinion binds distinct actionable fields to a known target',()=>{
     assert.throws(()=>checkLiveAdvice({...direction,guidance:'See [source](invented)'},['size']));
 });
 
+test('an approved write goes to the executor and a blocked write cannot authorize verification of its candidate',()=>{
+    const {action,owner,...fields}=direction;
+    const targets=['size'];
+    const approved=delegationAdvice({...fields,blockingDiscrepancy:null},targets);
+    assert.deepEqual([approved.action,approved.owner],['continue','executor']);
+    const blocker='The proposed edit removes a required input.';
+    const held=delegationAdvice({...fields,blockingDiscrepancy:blocker},targets);
+    assert.deepEqual([held.action,held.owner,held.guidance],['replan','controller',blocker]);
+    assert.throws(()=>delegationAdvice({...fields,blockingDiscrepancy:null,verificationRequirementIds:['size']},targets));
+    assert.throws(()=>delegationAdvice(fields,targets));
+    const request={stage:'action:delegate',runId:'run',revision:3,candidateId:'fixed',contractDigest:'contract',environment:'env',verificationId:'',issue:{kind:'proposed-write'}};
+    const legacy={request,advice:{...direction,verificationRequirementIds:['size']},ref:'stored-review'};
+    const state:any={id:'run',status:'RUNNING',stopConfirmed:true,revision:4,candidateId:'fixed',planEnvironment:'env',
+        acceptanceContract:{digest:'contract',requirements:[{id:'size'},{id:'input'}]},history:[{revision:3,result:{error:'held Evidence: stored-review'}}],
+        liveReviews:[{result:legacy}]};
+    recordSupervisorOrder(state,legacy as any);
+    assert.equal(state.supervisorOrder,undefined);
+    state.supervisorOrder=legacy;
+    assert.equal(supervisorVerificationDecision(state),undefined);
+    assert.equal(currentVerificationDirective(state),undefined);
+});
+
 for(const mode of ['boundary','timer','authorized-write','failure-priority'] as const)test('live supervisor consults before worker exit: '+mode,{timeout:20000},async t=>{
     const base=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'avenrail-live-')));
     t.after(()=>fs.rm(base,{recursive:true,force:true}));
@@ -35,12 +58,10 @@ for(const mode of ['boundary','timer','authorized-write','failure-priority'] as 
     for(const dir of [attempt,path.join(root,'verifications/1-100'),path.join(runtime,'src/orchestration')])await fs.mkdir(dir,{recursive:true});
     const evidence=path.join(root,'verifications/1-100/report.json');
     await fs.writeFile(evidence,JSON.stringify({check:'size',status:'FAIL'}));
-    await fs.symlink(path.join(canonicalRuntime,'node_modules'),path.join(runtime,'node_modules'),'dir');
-    const live=pathToFileURL(path.join(canonicalRuntime,'src/orchestration/supervisor-live.ts')).href;
-    const atomic=pathToFileURL(path.join(canonicalRuntime,'src/orchestration/run.ts')).href;
+    await stageTestRuntime(runtime);
     const worker=`
-import {liveHandoff} from ${JSON.stringify(live)};
-import {atomic} from ${JSON.stringify(atomic)};
+import {liveHandoff} from './supervisor-live.js';
+import {atomic} from '../state/atomic.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {setTimeout as pause} from 'node:timers/promises';
@@ -179,10 +200,11 @@ process.stdin.setEncoding('utf8').on('data',chunk=>prompt+=chunk).on('end',()=>{
  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(value)}}));
  console.log(JSON.stringify({type:'turn.completed'}));
 });`,{mode:0o700});
+    const host=await stageTestRuntime(path.join(root,'host'));
     const script=path.join(root,'diagnose.mjs');
     await fs.writeFile(script,`
-import {diagnoseLiveHandoff} from ${JSON.stringify(new URL('../../src/orchestration/supervisor-runtime.ts',import.meta.url).href)};
-import {roleRecoveryIssue} from ${JSON.stringify(new URL('../../src/orchestration/supervisor-live.ts',import.meta.url).href)};
+import {diagnoseLiveHandoff} from ${JSON.stringify(pathToFileURL(path.join(host,'src/orchestration/supervisor-runtime.ts')).href)};
+import {roleRecoveryIssue} from ${JSON.stringify(pathToFileURL(path.join(host,'src/orchestration/supervisor-live.ts')).href)};
 const request={id:'fixture',runId:'run',candidateId:'',contractDigest:'contract',environment:'env',verificationId:'1-100',
  revision:1,stage:'controller',issue:{kind:'failed-check',detail:'size mismatch',evidenceIds:['1-100']},proposal:'inspect size'};
 const observed={originalRequest:'Insert one row',acceptanceContract:{requirements:[{id:'size'}]},stopConfirmed:true,

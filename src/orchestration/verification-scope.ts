@@ -1,3 +1,4 @@
+import type {RunDecision} from '../state/run-state.js';
 import {registeredRequirementSubset} from '../acceptance/requirement-selection.js';
 
 /** A nonempty selection is a diagnostic subtask of the original acceptance contract. */
@@ -12,7 +13,7 @@ export function checkedVerificationScope(value:unknown,registered:readonly strin
     });
 }
 
-export function bindVerificationScope(decision:any,registered:readonly string[],directive?:readonly string[]){
+export function bindVerificationScope(decision:any,registered:readonly string[],directive?:readonly string[]):RunDecision{
     const selected=checkedVerificationScope(decision.verificationRequirementIds,registered);
     if(decision.kind!=='verify'){
         if(selected)throw Error('Only verify may select verificationRequirementIds');

@@ -1,10 +1,14 @@
+import type {SubmittedPlan} from '../state/run-state.js';
+import {checkEvidenceRepairPlan,explainEvidenceRepair,type EvidenceRepair} from './evidence-repair.js';
+import {passingDiagnosticSeed} from '../acceptance/diagnostic-definitions.js';
+import {browserProgress,browserRetryReceipt,reviewedBrowserCheck,type ApprovedBrowserRetry} from './browser-retry.js';
 import {discoverInterpreters,validatePlanInterpreters} from '../runtime/interpreters.js';
 import {generateRepositoryPatch} from '../delivery/delivery.js';
-import {repositoryPatchCheck,usesRepositoryPatch,patchCheckArgv,validateRepositoryPatchChecks} from '../delivery/repository-patch.js';
-import {writeBrowserEvidence,resolveEvidenceArgs,requestedBrowserEvidence} from './browser-evidence.js';
+import {repositoryPatchCheck,usesRepositoryPatch,validateRepositoryPatchChecks} from '../delivery/repository-patch.js';
+import {MissingBrowserText,type TextCapture,requestedBrowserEvidence} from './browser-evidence.js';
 import {requireChangedEvidence} from '../acceptance/coverage-recovery.js';
-import {readFailedPaths,rejectRepeatedPaths,changedAssertionTarget} from './failed-paths.js';
-import {commandObservation} from './check-command.js';
+import {requireIntermediateObservation,readFailedPaths,rejectRepeatedPaths,changedAssertionTarget,type DiagnosticFailurePath} from './failed-paths.js';
+import {executeCheck} from './execute-check.js';
 import {reviewPlanWarnings} from '../acceptance/plan-preflight.js';
 import {requirementProgress} from '../acceptance/scope-audit.js';
 import {pythonLockRoots,prepareDependencies} from '../runtime/dependencies.js';
@@ -13,16 +17,15 @@ import {loadSealedPlanRetry,loadReusablePlan,planReuseBlockers,recordReusablePla
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import { planSchema as basePlanSchema, webCheck } from './verification-tools.js';
+import { planSchema as basePlanSchema } from './verification-tools.js';
 import { acceptanceEntryPoints, acceptancePlanSchema, bindPlanSchema, diagnosticScope, validateAssignedPlan, validatePlan, bindObservation, type AcceptanceContract } from '../acceptance/acceptance.js';
-import { rejectedCoveragePlans, repairSemanticReferences } from '../acceptance/coverage.js';
+import { rejectedCoveragePlans } from '../acceptance/coverage.js';
 import { copySnapshot, digest as hash, fileManifest as manifest, observeInput, sameFiles } from '../workspace/project.js';
-import { atomic } from '../orchestration/run.js';
+import { atomic } from '../state/atomic.js';
 import type { Metrics } from '../state/runtime-metrics.js';
 import {inlineNodeSyntaxProbe} from '../acceptance/plan-syntax.js';
 import {readVerificationFailures} from './verification-recovery.js';
 import {collectGroupEvidence,groupReceiptFile,type GroupExecution,type GroupReceipt} from './group-evidence.js';
-import {readReviewEvidence,reviewObservationIndex} from '../acceptance/review-evidence.js';
 import {RoleConfigurationError,SupervisorReplan,SupervisorReviewUnavailable} from '../runtime/errors.js';
 const planSchema = reusePlanSchema(acceptancePlanSchema(basePlanSchema));
 type Snapshot = {
@@ -32,12 +35,12 @@ type Snapshot = {
     deadline: number;
     repo?: string;
     inputManifest: any;
-    trustedVerificationEvidence: any[];
+    trustedVerificationEvidence?: unknown[];
     planRecords: ReusablePlan[];
     planEnvironment: string;
     planGroupSize?:number;
 };
-type SubmittedPlan={candidateId:string;contractDigest:string;environment:string;sha256:string;ref:string;intentDigest?:string};
+
 
 /** Only the exact Controller objective can authorize automatic reuse. Older decisions still run freshly. */
 export function verificationIntentDigest(decision:{request:unknown;expectedObservation?:unknown}){
@@ -92,7 +95,7 @@ async function submittedDiagnosticPlan(root:string,state:Snapshot,receipts:reado
     }
 }
 
-type Model = (role: string, prompt: string, sandbox: 'read-only' | 'workspace-write', schema?: object, threadId?: string, verifierIntentDigest?:string) => Promise<string>;
+type Model = (role: string, prompt: string, sandbox: 'read-only' | 'workspace-write', schema?: object, threadId?: string, planContextDigest?:string) => Promise<string>;
 /** Executes a sealed plan and returns a report. Publication belongs to the main loop. */
 export async function executeVerification(input: {
     state: Snapshot;
@@ -104,6 +107,7 @@ export async function executeVerification(input: {
     d: {
         request: string;
         expectedObservation?:string;
+        origin?:string;
         reuseVerificationId?: string;
         verificationRequirementIds?: string[];
     };
@@ -121,6 +125,7 @@ export async function executeVerification(input: {
     signal: AbortSignal;
     onStop: (confirmed: boolean) => void;
     isStopped: () => boolean;
+    approvedBrowserRetry?: ApprovedBrowserRetry;
     wrapPlan?: (plan: any) => any;
     metrics: Metrics;
     taskEnvironment?:Record<string,string>;
@@ -129,11 +134,15 @@ export async function executeVerification(input: {
     repairVerificationId?:string;
     repairRequirementIds?:string[];
     repositoryPatchRequirementIds?:string[];
+    evidenceRepairs?:EvidenceRepair[];
+    diagnosticFailures?:DiagnosticFailurePath[];
+    unresolvedTransitions?:DiagnosticFailurePath[];
     submittedPlans?:readonly SubmittedPlan[];
+    history?:any[];
     retrySealedPlanId?:string;
     repairSuccessMarkers?:boolean;
 }) {
-    const { state, root, work, project, productRoot, prompt, d, before, prepared, model, command, verificationContext, lastModelWork, knownRawRefs, signal, onStop, isStopped, wrapPlan, metrics } = input;
+    const { state, root, work, project, productRoot, prompt, d, before, prepared, model, command, verificationContext, signal, onStop, isStopped, wrapPlan, metrics } = input;
     let originalObservation: any;
     const scope=diagnosticScope(state.acceptanceContract,prompt,d.verificationRequirementIds);
     if(scope&&(d.reuseVerificationId||input.retrySealedPlanId||input.repairVerificationId||input.repairSuccessMarkers||input.repairRequirementIds?.length))
@@ -150,6 +159,7 @@ export async function executeVerification(input: {
             const observations: any[] = [];
             const requestedEvidence=requestedBrowserEvidence(plan.checks);
             const evidenceFiles=new Map<string,string>();
+            const textCaptures=new Map<string,TextCapture[]>();
             const results = new Map<string, string>();
             const interrupted = () => signal.aborted || Date.now() >= state.deadline;
             function checkDeadline() {
@@ -211,6 +221,8 @@ export async function executeVerification(input: {
                     throw Error(error+'; evidence: '+syntaxRef);
                 }
             }
+            const execution={dir,checkWork,checkProject,checksDirectory,identity,planDigest,patchFile,
+                evidenceFiles,textCaptures,requestedEvidence,observations};
             for (const c of plan.checks) {
                 checkDeadline();
                 const blockedBy = (c.dependsOn ?? []).filter((id: string) => results.get(id) !== 'PASS');
@@ -220,38 +232,12 @@ export async function executeVerification(input: {
                 }
                 let observation: any;
                 try {
-                    if (c.method === 'command') {
-                        const o = await command(usesRepositoryPatch(c)?patchCheckArgv(patchFile):resolveEvidenceArgs(c,evidenceFiles), checkProject, Math.min(120000, c.timeoutMs));
-                        observation = commandObservation(c,o);
-                    }
-                    else if (c.method === 'http' || c.method === 'browser') {
-                        const checkDeadline = Math.min(state.deadline, Date.now() + Math.min(c.timeoutMs, 180000));
-                        const checkData = path.join(checkWork, 'data-' + hash(c.id).slice(0, 16));
-                        await fs.mkdir(checkData, { recursive: true });
-                        const o = await metrics.measure('check', c.method, async (span) => { const checked = await webCheck({ taskEnvironment:input.taskEnvironment,work: checkData, deadline: () => checkDeadline, signal: signal, onStop: confirmed => { onStop(confirmed); } }, checkProject, c, path.join(checksDirectory, hash(c.id).slice(0, 16))); span.status = checked.status; return checked; });
-                        if(c.method==='browser'&&requestedEvidence.has(c.id)){
-                            const file=await writeBrowserEvidence(path.join(checksDirectory,hash(c.id).slice(0,16)),c.id,{candidateId:state.candidateId,contractDigest:state.acceptanceContract.digest,...identity,planDigest},o);
-                            if(file)evidenceFiles.set(c.id,file);
-                        }
-                        observation = o;
-                    }
-                    else if (c.method === 'semantic') {
-                        const semanticEvidenceRef = path.join(dir, 'semantic-evidence-' + hash(c.id).slice(0, 16) + '.json');
-                        const semanticEvidence = [...observations, ...state.trustedVerificationEvidence];
-                        await atomic(semanticEvidenceRef, semanticEvidence);
-                        const semanticIndex = JSON.stringify({file:semanticEvidenceRef,observations:reviewObservationIndex(semanticEvidence)});
-                        const semanticSchema = { type: 'object', additionalProperties: false, required: ['verdict', 'evidencePaths', 'scope', 'limitations'], properties: { verdict: { type: 'string', enum: ['PASS', 'FAIL', 'INCONCLUSIVE'] }, evidencePaths: { type: 'array', items: { type: 'string' } }, scope: { type: 'string' }, limitations: { type: 'string' } } };
-                        let review = JSON.parse(await model('semantic', `Independent runtime context: ${JSON.stringify(verificationContext())}. Review only this original requirement against actual project files. Never claim machine execution. Original: ${prompt}\nScope: ${c.requirement}\nActual preceding runner and platform evidence index: ${semanticIndex}. ${readReviewEvidence} Repository task: ${Boolean(state.repo)}; original-input integrity applies to a repository; the CLI owns patch verification when the delivery includes a patch. Review only semantic/static quality; do not declare runtime evidence missing merely because you did not execute it yourself when it is supplied above. Do not invent new required criteria. Cite candidate-relative paths or observation:<id> for these actual observations.`, 'read-only', semanticSchema));
-                        const semanticCall=input.lastRoleCallId?.();
-                        const corrected = await repairSemanticReferences({ review, files: before, observations: [...observations, ...state.trustedVerificationEvidence], roots: [path.join(lastModelWork(), 'project')], knownRawRefs: knownRawRefs(), repair: async (feedback) => JSON.parse(await model('semantic-references', `Correct citation references ONLY. Do not change verdict, scope or limitations. Preserve already valid citations. Do not replace a failed or unverified observation with a claim of success. Read actual candidate files if necessary; cite only supplied current observations, candidate files or recorded raw logs. If evidence is unavailable return original references so the runtime rejects them. Original requirement: ${prompt}\nCurrent actual evidence index: ${semanticIndex}. ${readReviewEvidence}\nCitation feedback: ${JSON.stringify(feedback)}`, 'read-only', { type: 'object', additionalProperties: false, required: ['evidencePaths'], properties: { evidencePaths: { type: 'array', items: { type: 'string' } } } })) });
-                        review = corrected.review;
-                        const { invalidEvidencePaths, referenceCorrection } = corrected;
-                        if(semanticCall)await input.settleSemanticReview?.(semanticCall,review.verdict==='FAIL'&&!invalidEvidencePaths.length&&review.evidencePaths.length>0);
-                        observation = { review, invalidEvidencePaths, referenceCorrection, evidenceHint: invalidEvidencePaths.length ? 'Use candidate-relative files, observation:<actual check ID>, or an existing recorded native call log; unknown external files are not evidence.' : undefined, status: review.verdict === 'PASS' && review.evidencePaths.length && !invalidEvidencePaths.length ? 'PASS' : review.verdict === 'FAIL' ? 'FAIL' : 'INCONCLUSIVE' };
-                    }
-                    else
-                        throw Error('Unsupported verification capability');
+                    observation=await executeCheck(c,input,execution);
                 } catch (error) {
+                    if(error instanceof MissingBrowserText&&isStopped()&&!interrupted()){
+                        await record(c,{status:'FAIL',failureKind:'ASSERTION_FAILED',missingBrowserText:error.input,error:error.message});
+                        continue;
+                    }
                     await record(c, {status:'ERROR', failureKind:interrupted() ? 'INTERRUPTED' : c.phase === 'preparation' ? 'PREPARATION_FAILED' : 'EXECUTION_ERROR', error:String(error)});
                     throw error;
                 }
@@ -294,9 +280,11 @@ export async function executeVerification(input: {
         const patchIds=new Set(input.repositoryPatchRequirementIds??[]);
         const priorDiagnostic=scope&&intentDigest?await lastDiagnosticFailure(root,state,scope,intentDigest):undefined;
         const previousFailure = await readVerificationFailures(root, state.candidateId, state.acceptanceContract.digest);
-            const failedPaths=await readFailedPaths(root,state.planRecords,state.candidateId,state.acceptanceContract.digest,state.planEnvironment);
+            const failedPaths=[...await readFailedPaths(root,state.planRecords,state.candidateId,state.acceptanceContract.digest,state.planEnvironment),...(input.diagnosticFailures??[])];
             const gaps = await rejectedCoveragePlans(root,state);
             const failedCheckIds = scope || input.repairVerificationId ? [] : previousFailure?.failures.map(failure => failure.check) ?? [];
+            const repairs=input.evidenceRepairs??[];
+            if(!scope)for(const repair of repairs)failedCheckIds.push(repair.consumer,...repair.producers.map(p=>p.id));
             const repairRecord=input.repairVerificationId&&state.planRecords.find(r=>r.verificationId===input.repairVerificationId&&r.candidateId===state.candidateId&&r.contractDigest===state.acceptanceContract.digest&&r.environment===state.planEnvironment);
             let repairBaseline:any;
             if(input.repairVerificationId&&!repairRecord)throw Error('Missing sealed coverage repair baseline in the current environment');
@@ -331,6 +319,7 @@ export async function executeVerification(input: {
                     'Use setupFixture only with an existing candidate hook: selector=__applicationNamespace.method, value=JSON argument array, expected empty. Runtime records only the setup receipt {phase,hook}; the hook return value is discarded. Use a separate visible observation after real input. Complete that interaction and observation before another setupFixture. Confirm the exact hook name on the offline page. Adding __ to a name found in source does not make the prefixed hook exist. If no compatible hook is available, use real input and independent DOM or pixel observations, or report the missing prerequisite to the Controller if needed. Capture the actual pre-state, send real user input on the same page, and assert the result. captureText saves ordered DOM strings for a selector and a unique name in value. To test an input-dependent change, capture before/after and calculate the expected relation independently, including the allowed nondeterministic outcomes. Capture alone needs a separate assertion.',
                     'Browser evidence includes an opaque attemptId for this actual execution, plus candidateId, contractDigest and planDigest. Use attemptId for checks that need an execution identity. A diagnostic has purpose=DIAGNOSTIC and diagnosticId. Formal acceptance supplies verificationId. Check product outcomes against the observed steps and captures.',
                     'For a following command, dependsOn must include the earlier browser check ID. An argv argument {browserEvidence:ID} is a read-only file path. With node -e read JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")). It contains ordered steps and captures:[{name,selector,url,text:[...ordered strings]}]. Each replay collects fresh observations.',
+                    'For a named DOM text input use {browserText:CHECK_ID:CAPTURE_NAME} as a separate command argument with dependsOn. It resolves to a JSON array of text strings from at least one matched node in that named capture in this execution. Read JSON.parse(process.argv[n]); the argument is data, not a file path. For an intentional zero-node check assertCount or use the full browser evidence file.',
                     'For rendered visuals capturePixels and assertPixels measure screenshots. selector chooses the element. expected is JSON with color (#RRGGBB), optional RGB tolerance and fractional region [left,top,width,height]. capturePixels.value names a baseline. For motion use the same color and region and a positive minCount on the baseline. Empty expected captures the whole element. assertPixels.value may refer to the capture on the same page and selector. Compare minCount/maxCount, min/maxDeltaCount, DeltaX or DeltaY, for example maxDeltaX:-5. Observe the baseline immediately before the action and isolate the required visible effect.',
                     'Evidence and reuse',
                     'For a failed flow inspect the last observed waypoint and collect the first missing discriminating observation. Preserve applicable prior check definitions, execute them afresh, and use reuseGuards for stable candidate-relative interface files. Formal packaging and baseline patch application run at finalize. Product export behavior remains in scope when requested. Semantic checks declare a narrow quality scope with empty argv and steps and null service. Commands use null service and empty steps.',
@@ -340,6 +329,10 @@ export async function executeVerification(input: {
                     candidateId:state.candidateId,contractDigest:group.digest,requirements:group.requirements,repository:Boolean(state.repo),
                     taskEnvironment:planningContext.taskEnvironment,baseline:planningContext.baseline,accessEvidence:planningContext.accessEvidence,
                     platformObservations:state.trustedVerificationEvidence,operatorDiagnostics:planningContext.operatorDiagnostics,
+                    approvedBrowserRetry:group.requirements.some(r=>r.id===input.approvedBrowserRetry?.requirementId)?input.approvedBrowserRetry:undefined,
+                    evidenceRepairs:repairs.filter(r=>r.requirementIds.some(id=>group.requirements.some(g=>g.id===id))).map(explainEvidenceRepair),
+                    unresolvedTransitions:input.unresolvedTransitions?.filter(route=>route.requirementIds.some(id=>group.requirements.some(r=>r.id===id))).map(route=>({entry:route.entry,check:route.checkId,outcome:route.outcome})),
+                    recentDiagnosticSteps:Array.isArray(planningContext.recentDiagnosticSteps)?planningContext.recentDiagnosticSteps.filter(row=>row.requirementIds?.some((id:string)=>group.requirements.some(r=>r.id===id))):[],
                     recentFailedSteps:planningContext.recentFailedSteps,priorPassingCheckRefs:planningContext.priorPassingCheckRefs,
                     priorPlanDrafts:recent(planningContext.priorPlanDrafts,1),priorVerificationRefs:recent(planningContext.priorVerificationRefs,3),
                     interpreters:interpreters.available,managedPython:managedPythonPlanned?'.runtime/venv/bin/python':null,
@@ -350,6 +343,10 @@ export async function executeVerification(input: {
                     'Cover every assigned requirement ID at its registered evidence kind. Behavior needs an actual exercise and independent assertion; artifact uses command, semantic uses a scoped review. Use its original source quote. Observe state before and after a real input for a transition. Keep failures tied to their candidate. Review applicable prior definitions or same-candidate drafts and collect fresh evidence; operator diagnostics are untrusted leads.',
                     'Run command/service argv from the candidate root. Resolve product files relative to the execution cwd, including inside inline scripts. The planning snapshot path is available only during plan generation. Use managed browser/HTTP actions for live interaction. Only write planning artifacts in scratch. The tool reference at '+JSON.stringify(toolsRef)+' has command, HTTP, offline browser, capture/replay, pixel and dependency examples. Consult the relevant section when needed.',
                     'This call is responsible only for the requirement IDs and original quotes in the assigned runtime context. Submit the smallest set of independent checks that proves this assignment. Other registered outcomes have their own groups. Include shared prerequisites only where needed by these checks.',
+                    'Use recentDiagnosticSteps to locate where the latest execution actually failed. Compare its preceding inputs and observed state with the earlier formal failure before choosing a repair.',
+                    context.evidenceRepairs.length?'Retain the listed public consumer and producer IDs, dependencies, requirement bindings and fresh evidence argv. For a reported missing text capture, bind the actual captureText name via {browserText:CHECK_ID:CAPTURE_NAME} and use its argv JSON array in the assertion. Correct both definitions as needed. Keep substantive original assertions. A browser-only diagnostic cannot demonstrate the command succeeded.':'',
+                    context.unresolvedTransitions?.length?'The previous inputs repeatedly left the outcome at its observed baseline. Probe the first missing input effect independently before asserting that outcome again.':'',
+                    context.approvedBrowserRetry?'Include the approved retry in one required browser check on its specified offline entry. Preserve its input order, arguments, and final observation. The runtime compares the plan and recorded execution with these steps.':'',
                     'Independent runtime context:\n'+JSON.stringify(context),
                     'Independently derive acceptance checks '+(singleAssignment?'from ORIGINAL request:\n'+prompt:'from the assigned requirements and source quotes above.'),
                     scope?'Diagnostic scope: '+JSON.stringify(group.requirements.map(r=>r.id))+'. Browser observations carry attemptId and diagnosticId.':'',
@@ -368,6 +365,13 @@ export async function executeVerification(input: {
                 return managed.length?{...draft,checks:[...draft.checks,...managed]}:draft;
             };
             const checkBindings=(plan:any)=>{
+                for(const route of input.unresolvedTransitions??[]){
+                    for(const check of plan.checks){
+                        if(check.method==='browser'&&check.service?.file===route.entry&&route.outcome&&
+                            route.requirementIds.some(id=>check.requirementIds.includes(id)))
+                            requireIntermediateObservation(check.steps,route.outcome);
+                    }
+                }
                 validatePlanInterpreters(plan,interpreters,managedPythonPlanned);
                 validateRepositoryPatchChecks(plan,patchIds);
             };
@@ -382,6 +386,8 @@ export async function executeVerification(input: {
                 await input.reviewPlanChange({...changed,detail:changed.detail+' Proposed plan: '+ref});
             };
             const reviewChecker=async(plan:any)=>{
+                if(input.approvedBrowserRetry&&plan.checks.some((c:any)=>c.requirementIds?.includes(input.approvedBrowserRetry!.requirementId)))reviewedBrowserCheck(plan,input.approvedBrowserRetry);
+                for(const repair of repairs)if(repair.requirementIds.every(id=>plan.checks.some((c:any)=>c.requirementIds?.includes(id))))checkEvidenceRepairPlan(plan,repair);
                 checkBindings(plan);
                 validatePlanReuseGuards(plan.reuseGuards,before);
                 for(const check of plan.checks){
@@ -395,7 +401,7 @@ export async function executeVerification(input: {
                     throw Error('The check uses a planning snapshot path. Read product files relative to the candidate root at execution time, including inside scripts.');
                 if(state.acceptanceContract.requirements.length<=(state.planGroupSize??16))rejectRepeatedPaths(plan,failedPaths);
                 await inspectChangedTarget(plan);
-                return reviewPlanWarnings(plan,prompt,(request,schema)=>model('checker-review',request,'read-only',schema),previousFailure?.failures);
+                return reviewPlanWarnings(plan,prompt,(request,schema)=>model('checker-review',request,'read-only',schema,undefined,hash(JSON.stringify(plan))),previousFailure?.failures);
             };
             const usable = reused && !gaps.has(reused.from.planDigest) ? reused : null;
             if(usable)await reviewChecker(usable.plan);
@@ -431,8 +437,10 @@ export async function executeVerification(input: {
             const earlyResults:{requirementIds:string[];reportRef:string;status:string}[]=[];
             const runGroup=async (plan:any,requirementIds:string[],last:boolean)=>{
                 if(last&&(diagnostic||!receipts.length))return;
+                checkBindings(plan);
                 const planDigest=validateAssignedPlan(plan,state.acceptanceContract,prompt,requirementIds);
                 rejectRepeatedPaths(plan,failedPaths);
+                if(input.approvedBrowserRetry&&requirementIds.includes(input.approvedBrowserRetry.requirementId))reviewedBrowserCheck(plan,input.approvedBrowserRetry);
                 const groupId='group-'+randomUUID();
                 const id=diagnostic?{purpose:'DIAGNOSTIC' as const,diagnosticId:groupId}:undefined;
                 const groupDir=diagnostic?path.join(root,'diagnostics',groupId):path.dirname(groupReceiptFile(dir,groupId));
@@ -479,8 +487,11 @@ export async function executeVerification(input: {
                     earlyResults.push({requirementIds,reportRef,status:'ERROR'});
                 }
             };
+            const passingSeed=!scope&&!repairBaseline&&!usable&&!input.approvedBrowserRetry&&(!gaps.size||(repairs.length&&d.origin==='runtime-diagnostic-recovery'))&&input.history?
+                await passingDiagnosticSeed({root,work,snapshot:project,candidateId:state.candidateId,contract:state.acceptanceContract,
+                    original:prompt,environment:state.planEnvironment,assigned:state.acceptanceContract.requirements.map(r=>r.id),history:input.history}):undefined;
             let plan = submitted?.plan ?? usable?.plan ?? await buildBatchedPlan({
-                root, repairBaseline, repairRequirementIds:input.repairRequirementIds, candidateId:state.candidateId, environment:state.planEnvironment, contract:state.acceptanceContract,
+                root, passingSeed,stableCheckIds:repairs.flatMap(r=>[r.consumer,...r.producers.map(p=>p.id)]),repairBaseline, repairRequirementIds:input.repairRequirementIds, candidateId:state.candidateId, environment:state.planEnvironment, contract:state.acceptanceContract,
                 original:prompt, verificationRequirementIds:scope, diagnosticIntentDigest:intentDigest, retryDiagnosticId:priorDiagnostic?.diagnosticId, groupSize:state.planGroupSize, failedCheckIds, rejectedPlanDigests:[...gaps.keys()].sort(),
                 review:reviewChecker,
                 // Fault injection only applies to complete plans. Production groups always use reviewed definitions.
@@ -494,6 +505,8 @@ export async function executeVerification(input: {
             plan = wrapPlan(plan);
             await fs.appendFile(path.join(root, 'development-plan-injections.jsonl'), JSON.stringify({ revision: state.revision, originalPlan, injectedPlan: plan, label: 'Development fault injection, not a model decision' }) + '\n');
         }
+        for(const repair of repairs)checkEvidenceRepairPlan(plan,repair);
+        if(input.approvedBrowserRetry)reviewedBrowserCheck(plan,input.approvedBrowserRetry);
         if(repairBaseline)requireChangedEvidence(repairBaseline,plan,input.repairRequirementIds??[]);
         rejectRepeatedPaths(plan,failedPaths);
         const planDigest = scope?validateAssignedPlan(plan,state.acceptanceContract,prompt,scope):validatePlan(plan,state.acceptanceContract,prompt);
@@ -513,7 +526,16 @@ export async function executeVerification(input: {
             });
         const {observations,unchanged,repositoryPatchSha256}=results;
         if(executionGroups)observations.push(...prepared.platformObservations);
-        const result = { attemptId,executionGroups,repositoryPatchSha256, planRef: path.join(dir, 'plan.json'), candidateId: state.candidateId, contractDigest: state.acceptanceContract.digest, planDigest, coverage: plan.coverage, planReuse:usable?.from ?? null, observations, unchanged, status: observations.length && unchanged && observations.every(o => o.required === false || o.status === 'PASS') ? 'PASS' : 'FAIL' };
+        for(const observation of observations){
+            if(observation.method==='browser'&&observation.status==='FAIL')
+                observation.browserProgress=browserProgress(observation,plan.checks.find((c:any)=>c.id===observation.check)?.steps);
+        }
+        const retry=input.approvedBrowserRetry&&browserRetryReceipt(plan,observations,input.approvedBrowserRetry);
+        if(retry&&!retry.observed){
+            const check=observations.find(o=>o.check===retry.checkId);
+            if(!check||check.status==='PASS')throw Error('Approved browser retry has incomplete execution evidence for '+retry.checkId);
+        }
+        const result = { ...(retry?{browserRetryReceipt:retry}:{}),attemptId,executionGroups,repositoryPatchSha256, planRef: path.join(dir, 'plan.json'), candidateId: state.candidateId, contractDigest: state.acceptanceContract.digest, planDigest, coverage: plan.coverage, planReuse:usable?.from ?? null, observations, unchanged, status: observations.length && unchanged && observations.every(o => o.required === false || o.status === 'PASS') ? 'PASS' as const : 'FAIL' as const };
         const reportRef=path.join(dir,'report.json');
         if(diagnostic){
             const unassessedRequirementIds=state.acceptanceContract.requirements.map(r=>r.id).filter(id=>!diagnostic.requirementIds.includes(id));

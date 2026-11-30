@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { commandRunner } from '../runtime/command-runner.js';
 import { copySnapshot, fileManifest as manifest, writePatch, observeInput, sameFiles } from '../workspace/project.js';
-import { atomic } from '../orchestration/run.js';
+import { atomic } from '../state/atomic.js';
 import type { Metrics } from '../state/runtime-metrics.js';
 export type DeliverySnapshot = {
     candidateId: string;
@@ -11,7 +11,7 @@ export type DeliverySnapshot = {
     inputManifest: any;
     baseline: any;
     accessEvidence: any;
-    baselineObservations: any[];
+    baselineObservations?: unknown[];
     deadline: number;
 };
 /** Build the formal diff from immutable inputs, outside the candidate source. */

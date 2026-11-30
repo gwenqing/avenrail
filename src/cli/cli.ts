@@ -3,7 +3,9 @@ import {crashRecoveryReady,inspectSupervisorSession} from '../orchestration/cras
 import {parseRoleSeconds} from '../agents/role-limits.js';
 import {backendId,modelId} from '../backends/types.js';
 import {previewNext} from './preview-next.js';
-import {runNext,productRoot} from '../orchestration/next.js';
+import type {RunNextInput} from '../orchestration/next.js';
+import {canonicalRuntime as productRoot} from '../orchestration/supervisor-runtime.js';
+async function runNext(input:RunNextInput){return (await import('../orchestration/next.js')).runNext(input);}
 import {runSupervised,type SupervisedProgress} from '../orchestration/supervisor.js';
 import {doctor} from './doctor.js';
 import {spawnSync} from 'node:child_process';
@@ -41,16 +43,6 @@ function supervisorPreferences(){
   };
 }
 function runRoot(id:string){if(!id||id==='.'||id==='..'||path.basename(id)!==id)throw Error('Invalid run ID');return path.join(data,'runs',id);}
-// Direct resume participates in the same task ownership lock even while a supervised
-// worker is parked or its supervisor is restarting between worker attempts.
-async function resumeDirect(input:Parameters<typeof runNext>[0]){
-  const id=input.resumeId!;
-  runRoot(id);
-  const {acquireLease,assertControlLocation}=await import('../workspace/workspace.js');
-  await assertControlLocation(data);
-  const owner=await acquireLease(path.join(data,'task-owners',id),id);
-  try{return await runNext(input);}finally{await owner.release();}
-}
 function printTaskResult(result:any){
   const full=args.includes('--full-result');
   const output=full?result:taskResultSummary(result,data);
@@ -59,7 +51,36 @@ function printTaskResult(result:any){
 async function candidateDir(id:string,candidateId:string){if(!candidateId)throw Error('Candidate ID required');const base=path.join(runRoot(id),'candidates');for(const name of await fs.readdir(base)){const dir=path.join(base,name);try{const m=JSON.parse(await fs.readFile(path.join(dir,'manifest.json'),'utf8'));if(m.candidateId===candidateId)return dir;}catch{}}throw Error('Candidate not found');}
 try {
 if(process.platform==='win32'&&['run','resume','doctor','verify','preview'].includes(command??''))throw Error('Native Windows execution is not supported by the POSIX process supervisor. Use WSL2 or the Linux container via scripts/avenrail-container.ps1.');
-if(command==='help'||command==='--help'||command==='-h'){console.log(JSON.stringify({commands:['version','doctor','run','resume','inspect','verify','preview'],diagnosticCommands:['observe'],observeUsage:'observe RUN_ID --observation-file FILE --data-dir DIR',execution:'CLI worker; no embedded management HTTP server',deliveryCommands:['replay'],replayUsage:'replay DELIVERY --list | --check ID --out DIR | --all --out DIR',usage:'run --task FILE --data-dir DIR [--role-policy FILE | --api-base-url URL --api-key-env NAME]; resume RUN_ID --data-dir DIR; inspect RUN_ID [--summary | --report FILE.html] --data-dir DIR; doctor --check-only [--executor codex|claude|opencode|codebuddy] [--data-dir DIR]'},null,2));}
+if ((command==='run'||command==='resume') && import.meta.url?.endsWith('.js') && !args.includes('--no-supervisor')) {
+  const {checkBuild}=await import('../workspace/build-identity.js');
+  await checkBuild(productRoot);
+}
+if(args.includes('--five-roles')&&!(command==='run'&&args.includes('--in-place')))throw Error('--five-roles requires run --in-place');
+if(command==='help'||command==='--help'||command==='-h'){console.log(JSON.stringify({commands:['version','doctor','run','resume','inspect','verify','preview'],diagnosticCommands:['observe','capture'],captureUsage:'capture --service-url URL --plan FILE --out NEW_DIR [--session-stdin]',observeUsage:'observe RUN_ID --observation-file FILE --data-dir DIR',execution:'CLI worker; no embedded management HTTP server',deliveryCommands:['replay'],replayUsage:'replay DELIVERY --list | --check ID --out DIR | --all --out DIR',inPlaceUsage:'run --in-place [--five-roles] --task FILE --repo GIT_ROOT [--write-dir RELATIVE_DIR] [--service-url LOOPBACK_URL]',usage:'run --task FILE --data-dir DIR [--role-policy FILE | --api-base-url URL --api-key-env NAME]; resume RUN_ID --data-dir DIR; inspect RUN_ID [--summary | --report FILE.html] --data-dir DIR; doctor --check-only [--executor codex|claude|opencode|codebuddy] [--data-dir DIR]'},null,2));}
+else if(command==='capture'){
+  const service=option('service-url',''),plan=option('plan',''),out=option('out','');
+  if(!service||!plan||!out)throw Error('capture requires --service-url, --plan and --out');
+  const url=new URL(service);
+  if(!['localhost','127.0.0.1','[::1]'].includes(url.hostname)||!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error('Expected local service');
+  let session:Exclude<import('playwright').BrowserContextOptions['storageState'],string>;
+  if(args.includes('--session-stdin')){
+    let input='';
+    for await(const chunk of process.stdin){input+=chunk;if(input.length>131072)throw Error('Session input too large');}
+    let value;try{value=JSON.parse(input);}catch{throw Error('Invalid session input');}
+    if(value?.origin!==url.origin||!Array.isArray(value.cookies)||!value.cookies.length||value.cookies.some((c:any)=>c?.domain!==url.hostname))throw Error('Session origin mismatch');
+    session={cookies:value.cookies,origins:[]};
+  }
+  const directory=path.resolve(out);
+  await fs.mkdir(directory,{mode:0o700});
+  const {acquireLease}=await import('../workspace/workspace.js');
+  const {inProcessScope}=await import('../runtime/process-scope.js');
+  const {captureInPlaceBrowser}=await import('../verification/in-place-browser.js');
+  const lease=await acquireLease(directory,'capture');
+  try{
+    const status=await inProcessScope(lease.scope,()=>captureInPlaceBrowser(service,plan,directory,new AbortController().signal,Date.now()+300000,session));
+    console.log(JSON.stringify({status,directory}));process.exitCode=status==='CAPTURED'?0:2;
+  }finally{await lease.release();}
+}
 else if(command==='replay'){
   const {replay}=await import('./replay.js');
   const result=await replay(args);
@@ -74,6 +95,13 @@ else if(command==='doctor' && args.includes('--check-only')){
   process.exitCode = report.status === 'PASS' ? 0 : 3;
 }
 else if(command==='doctor'){if(args.includes('--executor')&&option('executor','codex')!=='codex')throw Error('doctor currently probes Codex isolation only; use tests/native/p1-native-smoke.ts for both backends');const r=await doctor(Number(option('max-seconds','300')));console.log(JSON.stringify(r,null,2));process.exitCode=r.status==='PASS'?0:r.status==='CANCELLED'?130:3;}
+else if(command==='run'&&args.includes('--in-place')){
+  const {runInPlace}=await import('../orchestration/in-place.js');
+  const result=await runInPlace(args,data,productRoot);
+  console.log(JSON.stringify(result));
+  process.exitCode=result.status==='REVIEW_REQUIRED'?2:3;
+}
+else if(command==='resume'&&args[0]?.startsWith('local-'))throw Error('In-place tasks retain edits on disk. Start a new in-place run after reviewing the recorded outcome.');
 else if(command==='run'&&!args.includes('--legacy-profile')){
   if(args.includes('--profile'))throw Error('Use --legacy-profile explicitly for old examples');
   const preferences=await runPreferences(),task=option('task','');
@@ -104,7 +132,7 @@ else if(command==='run'){
 }
 else if(command==='resume'){
   if(args.includes('--no-supervisor')&&['--use-installed-runtime','--recovery-verification'].some(flag=>args.includes(flag)))throw Error('Runtime selection requires supervision');
-  const start=args.includes('--no-supervisor')?resumeDirect:runSupervised;
+  const start=args.includes('--no-supervisor')?(await import('./resume-direct.js')).resumeDirect:runSupervised;
   const result=await start({prompt:'',resumeId:args[0],dataDir:data,useInstalledRuntime:args.includes('--use-installed-runtime'),recoveryVerificationId:args.includes('--recovery-verification')?option('recovery-verification',''):undefined,...await runPreferences(),...supervisorPreferences(),
     envFile:option('env-file','')||undefined,observationFile:option('observation-file','')||undefined,
     planGroupSize:args.includes('--plan-group-size')?Number(option('plan-group-size','')):undefined,

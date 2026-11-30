@@ -50,3 +50,22 @@ test('crash between switch reservation and state commit reuses its slot and budg
         assert.equal(serviceFault('QUOTA'),true);
     }finally{await fs.rm(dir,{recursive:true,force:true});}
 });
+
+test('legacy coverage receipt can omit provider metadata but still needs its call and plan bindings',()=>{
+    const routing=newRouter(parseRolePolicy(policy));
+    const binding={id:'legacy-run',revision:3,candidateId:'candidate',verificationId:'1-2',
+        acceptanceContract:{digest:'contract'},verification:{planDigest:'plan'}};
+    const route=beginRoute(routing,routeBinding(routing,'coverage'),binding);
+    const {provider:_,...legacy}=route;
+    const state=JSON.parse(JSON.stringify({...binding,routing,lastCoverageReview:{accepted:true,callId:route.id},
+        calls:[{route:legacy,status:'GENERATED',stopConfirmed:true}]}));
+
+    assert.equal(deliveryRoute(state),state.calls[0].route);
+    assert.equal(Object.hasOwn(state.calls[0].route,'provider'),false);
+    delete state.calls[0].route.planDigest;
+    assert.throws(()=>deliveryRoute(state),/ROLE_REVIEW_BLOCKED/);
+    state.calls[0].route.planDigest='plan';
+    delete state.calls[0].route.id;
+    delete state.lastCoverageReview.callId;
+    assert.throws(()=>deliveryRoute(state),/ROLE_REVIEW_BLOCKED/);
+});

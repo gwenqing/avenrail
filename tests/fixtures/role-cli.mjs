@@ -12,6 +12,7 @@ const unexpected=()=>{throw Error('Unexpected fixture operation');};
 const values={
  './crash-recovery.js':{crashRecoveryReady:unexpected,inspectSupervisorSession:unexpected},
  './next.js':{productRoot:'/fixture/product',runNext:async input=>{captures.push(input);return {status:'SUCCESS'};}},
+ './supervisor-runtime.js':{canonicalRuntime:'/fixture/product'},
  './supervisor.js':{runSupervised:async input=>{captures.push({...input,supervised:true});return {status:'SUCCESS'};}},
  './preview-next.js':{previewNext:unexpected},'./doctor.js':{doctor:unexpected},'node:child_process':{spawnSync:unexpected},
  'node:fs':{promises:{readFile:async()=> 'Fixture task text'}},'node:path':{default:(await import('node:path')).default},
@@ -28,7 +29,12 @@ async function load(id){
   const original=await fs.readFile(file,'utf8');
   const source=original.replace(/(['"])(\.{1,2}\/[^'"]+\.js)\1/g,(full,q,ref)=>{const target=new URL(ref,file).pathname;const key=Object.keys(layout).find(key=>target.endsWith('/src/'+layout[key]+'.js'));return key?q+'./'+key+'.js'+q:full;});
   const output=nodeModule.stripTypeScriptTypes?nodeModule.stripTypeScriptTypes(source,{mode:'strip'}):(await import('esbuild')).transformSync(source,{loader:'ts',format:'esm',target:'es2022'}).code;
-  mod=new vm.SourceTextModule(output,{context});
+  mod=new vm.SourceTextModule(output,{context,importModuleDynamically:async id=>{
+   const dependency=await load(id);
+   if(dependency.status==='unlinked')await dependency.link(load);
+   await dependency.evaluate();
+   return dependency;
+  }});
  }
  modules.set(id,mod);return mod;
 }

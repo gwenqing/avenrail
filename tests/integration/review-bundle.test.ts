@@ -5,7 +5,7 @@ import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {mergeContract,validatePlan,bindObservation} from '../../src/acceptance/acceptance.js';
 import {fileManifest,digest} from '../../src/workspace/project.js';
-import {writeReviewBundle,readDeliveryReport,loadReview} from '../../src/delivery/review-bundle.js';
+import {prepareReviewBundle,writeReviewBundle,readDeliveryReport,loadReview} from '../../src/delivery/review-bundle.js';
 import {exportAcceptanceReport} from '../../src/cli/acceptance-report.js';
 import {VerificationRetryProgress} from '../../src/orchestration/recovery.js';
 
@@ -47,6 +47,48 @@ test('portable review survives relocation and shards large observations, detects
     const file=path.join(moved,name),before=await fs.readFile(file);
     await fs.appendFile(file,'changed');await assert.rejects(loadReview(moved));await fs.writeFile(file,before);
   }
+});
+
+test('staged browser observations retain the captured screenshot and replay inputs',async t=>{
+  const root=await fs.mkdtemp(path.join(tmpdir(),'review-attachments-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const stage=path.join(root,'delivery-preparation'),source=path.join(stage,'source');
+  const verificationId='v1';
+  const image=path.join(root,'verifications',verificationId,'checks','captured.png');
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG5sAAAAASUVORK5CYII=','base64');
+  await fs.mkdir(source,{recursive:true});
+  await fs.writeFile(path.join(source,'index.html'),'<button>Save</button>');
+  await fs.mkdir(path.dirname(image),{recursive:true});
+  await fs.writeFile(image,png);
+  const candidateId=digest(JSON.stringify(await fileManifest(source)));
+  const request='Review a screenshot of the save action.';
+  const contract=mergeContract(undefined,[{id:'R1',text:request,sourceQuote:request,evidenceKind:'behavior'}],request);
+  const check={id:'save',requirementIds:['R1'],evidenceKind:'behavior',sourceQuote:request,sourceRefs:['index.html'],required:true,
+    method:'browser',service:{file:'index.html'},timeoutMs:5000,
+    steps:[{action:'click',selector:'button',value:'',expected:''},
+      {action:'capturePixels',selector:'button',value:'saved',expected:''}],
+    assertion:{subject:'button',exercise:'click and capture',expected:'capture saved'}};
+  const plan={contractDigest:contract.digest,candidateId,checks:[check],coverage:'R1'};
+  const planDigest=validatePlan(plan,contract,request);
+  const observed=bindObservation({status:'PASS',observations:[{action:'click'},{action:'capturePixels',actual:{image}}]},
+    check,contract,planDigest,candidateId,verificationId);
+  const verification={candidateId,verificationId,contractDigest:contract.digest,planDigest,observations:[observed],status:'PASS'};
+  const report={candidateId,verification,acceptanceContract:contract,originalRequest:request};
+  const staged=await prepareReviewBundle(stage,root,report,plan,[]);
+  const index=JSON.parse(await fs.readFile(staged.attachmentIndex,'utf8'));
+  const packed=index.checks[0];
+  assert.deepEqual(packed.orderedSteps,['checks/1/1.json','checks/1/2.json']);
+  assert.deepEqual(packed.replay,['avenrail','replay','.','--check','save','--out','../recheck']);
+  assert.equal(index.files[packed.screenshots[0]],digest(png));
+  assert.deepEqual(await fs.readFile(path.join(stage,'review',packed.screenshots[0])),png);
+  await assert.rejects(fs.access(path.join(stage,'report.json')),{code:'ENOENT'});
+  await fs.unlink(image);
+  await staged.finish({coverage:{requirements:[{requirementId:'R1',verdict:'PASS'}],unverified:[]}},[]);
+  assert.equal((await loadReview(stage)).manifest.files[packed.screenshots[0]],digest(png));
+
+  const incomplete=path.join(root,'second-preparation');
+  await fs.cp(source,path.join(incomplete,'source'),{recursive:true});
+  await assert.rejects(prepareReviewBundle(incomplete,root,report,plan,[]),/Cannot package recorded verification attachment/);
 });
 
 test('retry progress distinguishes a later failing browser assertion on the same requirement',()=>{

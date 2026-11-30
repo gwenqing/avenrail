@@ -19,7 +19,7 @@ export class SupervisorProgress {
  private kind='attempt-start';
  private seen=new Set<string>();
  private call='';
- private recordedActiveCall:string|null|undefined;
+ recordedActiveCall:string|null|undefined;
  private tools=new Map<string,unknown>();
  private eventKeys=new Set<string>();
  private observedRevision:number|undefined;
@@ -49,7 +49,7 @@ export class SupervisorProgress {
  state(s:any){
   const active=s.activity;
   if(typeof s.stopConfirmed==='boolean'){
-   this.recordedActiveCall=!s.stopConfirmed&&Number.isInteger(active?.call)&&typeof active?.phase==='string'
+   this.recordedActiveCall=!s.stopConfirmed&&Number.isSafeInteger(active?.call)&&active.call>0&&typeof active?.phase==='string'&&/^[\w-]+$/.test(active.phase)
     ?active.call+'-'+active.phase:null;
   }
   if(s.stopConfirmed===false&&Number.isInteger(active?.call)&&Number.isFinite(active.deadline)&&active.deadline>active.startedAt){
@@ -200,8 +200,11 @@ export class SupervisorProgressMonitor {
   if(!runRoot)return;
   await this.json(path.join(runRoot,'run.json'),s=>this.progress.state(s));
   await this.changed(path.join(runRoot,'runtime-events.jsonl'));
-  const names=await fs.readdir(path.join(runRoot,'calls')).catch(error=>{if(absent(error))return [];throw error;});
-  const latest=names.filter(n=>/^\d+-[\w-]+$/.test(n)).sort((a,b)=>parseInt(b)-parseInt(a))[0];
+  let latest=this.progress.recordedActiveCall;
+  if(latest===undefined){ // Older records did not persist ownership of the active call.
+   const names=await fs.readdir(path.join(runRoot,'calls')).catch(error=>{if(absent(error))return [];throw error;});
+   latest=names.filter(n=>/^\d+-[\w-]+$/.test(n)).sort((a,b)=>parseInt(b)-parseInt(a))[0];
+  }
   if(latest){
    this.progress.activeCall(latest);
    const call=path.join(runRoot,'calls',latest),stdout=path.join(call,'stdout.jsonl');

@@ -22,7 +22,7 @@ test('conditional delegation authorizes verify then finalize, not acceptance',()
  const ticket=scheduleFollowUp(s,d,{candidateId:'c1'},0)!;
  const next=consumeFollowUp(ticket,s,'c1',false);
  assert.equal(next.kind,'verify');assert.equal(next.onSuccess,'finalize');assert.equal(next.taskView,null);
- assert.equal(next.origin,'controller-authorized-follow-up');assert.equal(next.authorization.controllerRevision,0);
+ assert.equal(next.origin,'controller-authorized-follow-up');assert.equal(next.authorization?.controllerRevision,0);
  s.revision++;
  const final=scheduleFollowUp(s,next,{status:'PASS',verificationId:'v1'},0)!;
  assert.equal(consumeFollowUp(final,s,'c1',false).kind,'finalize');

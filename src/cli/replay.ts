@@ -10,10 +10,10 @@ import { inProcessScope } from '../runtime/process-scope.js';
 import { commandRunner } from '../runtime/command-runner.js';
 import { prepareDependencies } from '../runtime/dependencies.js';
 import { loadTaskEnvironment } from '../runtime/task-environment.js';
-import {writeBrowserEvidence,resolveEvidenceArgs,requestedBrowserEvidence} from '../verification/browser-evidence.js';
+import {browserTextCaptures,MissingBrowserText,type TextCapture,writeBrowserEvidence,resolveEvidenceArgs,requestedBrowserEvidence} from '../verification/browser-evidence.js';
 import { webCheck } from '../verification/verification-tools.js';
 import { commandObservation } from '../verification/check-command.js';
-import { atomic } from '../orchestration/run.js';
+import { atomic } from '../state/atomic.js';
 
 export async function replay(args:string[]) {
   const {positionals,values}=parseArgs({args,allowPositionals:true,options:{
@@ -70,6 +70,7 @@ export async function replay(args:string[]) {
         }
         const requestedEvidence=requestedBrowserEvidence(scheduled);
         const evidenceFiles=new Map<string,string>();
+        const textCaptures=new Map<string,TextCapture[]>();
         for(const check of scheduled){
           const index=results.length+1, evidenceDir=path.join(output,'check-'+index);
           await fs.mkdir(evidenceDir);
@@ -85,8 +86,13 @@ export async function replay(args:string[]) {
               readRoots.push(patchFile);
             }
             const run=commandRunner({...context,logDir:path.join(output,'logs'),readRoots});
-            const result=await run({argv:managedPatch?patchCheckArgv(patchFile):portableArgv(resolveEvidenceArgs(check,evidenceFiles)),cwd:project,timeoutMs:Math.min(120000,check.timeoutMs),network:env.names.length?'loopback':'none'});
-            observation=commandObservation(check,result);
+            try{
+              const result=await run({argv:managedPatch?patchCheckArgv(patchFile):portableArgv(resolveEvidenceArgs(check,evidenceFiles,textCaptures)),cwd:project,timeoutMs:Math.min(120000,check.timeoutMs),network:env.names.length?'loopback':'none'});
+              observation=commandObservation(check,result);
+            }catch(error){
+              if(!(error instanceof MissingBrowserText))throw error;
+              observation={status:'FAIL',error:error.message};
+            }
           } else {
             const serviceData=path.join(work,'service-'+index);
             await fs.mkdir(serviceData);
@@ -94,7 +100,7 @@ export async function replay(args:string[]) {
             observation=await webCheck({...context,work:serviceData},project,effective,evidenceDir);
             if(check.method==='browser'&&requestedEvidence.has(check.id)){
               const file=await writeBrowserEvidence(evidenceDir,check.id,{...identity,contractDigest:manifest.contractDigest,replayId},observation);
-              if(file)evidenceFiles.set(check.id,file);
+              if(file){evidenceFiles.set(check.id,file);textCaptures.set(check.id,browserTextCaptures(observation.observations??[]));}
             }
           }
           const detail='check-'+index+'/result.json';

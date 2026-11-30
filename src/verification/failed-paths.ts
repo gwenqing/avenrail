@@ -1,6 +1,9 @@
 import {createHash} from 'node:crypto';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
+import {browserEvidenceId} from './browser-evidence.js';
+import {readBoundedArtifact} from '../acceptance/plan-artifact.js';
+import {validatePlan,validateAssignedPlan,type AcceptanceContract} from '../acceptance/acceptance.js';
 import type {ReusablePlan} from '../acceptance/plan-reuse.js';
 
 function digest(value:unknown){
@@ -12,7 +15,7 @@ function execution(check:any){
  if(check.method==='command')return [check.method,check.argv,check.expectedExit,check.expectedStdout,check.timeoutMs];
  return [check.method,check.service,check.timeoutMs];
 }
-type FailedPath={length:number;digest:string;verificationId:string; numeric?:{prefix:string;expected:string}; browserWitness?:string};
+type FailedPath={length:number;digest:string;verificationId:string; requirementIds?:string[]; numeric?:{prefix:string;expected:string}; browserWitness?:string};
 /** Browser assertions on a fixed file replay in their own fresh browser. Other checks and
  * plan labels do not initialize it. Keep actual setup commands because they can change fixtures. */
 function countWitness(check:any,setup:unknown[],length:number){
@@ -49,8 +52,119 @@ function numericTarget(check:any,setup:unknown[],length:number){
  if(numeric)return {prefix:digest([context,shape]),expected};
 }
 
-function signature(check:any,setup:unknown[],length:number){
- return digest([setup,execution(check),(check.steps??[]).slice(0,length).map((s:any)=>[s.action,s.selector,s.value,s.expected,s.timeoutMs??null])]);
+function signature(check:any,setup:unknown[],length:number,checks:any[]=[]){
+ const sources=check.method==='command'?(check.argv??[]).map(browserEvidenceId).filter(Boolean).map((id:string)=>{
+  const producer=checks.find(c=>c.method==='browser'&&c.id===id);
+  return producer?[execution(producer),producer.steps]:id;
+ }):[];
+ return digest([setup,...(sources.length?[sources]:[]),execution(check),(check.steps??[]).slice(0,length).map((s:any)=>[s.action,s.selector,s.value,s.expected,s.timeoutMs??null])]);
+}
+
+function failedBrowserPrefix(check:any,observation:any){
+ const observed=(observation.observations??[]).filter((s:any)=>s.action&&s.action!=='openFile');
+ const index=observed.findIndex((s:any)=>s.status==='FAIL');
+ const executed=check.steps.filter((s:any)=>s.action!=='restart');
+ if(index>=0&&observed.slice(0,index+1).every((s:any,i:number)=>executed[i]&&['action','selector','value','expected'].every(k=>s[k]===executed[i][k])))
+  return check.steps.indexOf(executed[index])+1;
+}
+
+type UnchangedOutcome={action:string;selector:string;expected:string;baseline:string;inputs:string[]};
+const userInputs=new Set(['press','keyDown','keyUp','click','fill','select','check','uncheck','drag','draw','wheel','upload']);
+
+function unchangedOutcome(trace:any[],failure:any):UnchangedOutcome|undefined{
+ if(!failure||!['assertText','assertValue','assertCount'].includes(failure.action)||failure.actual==null)return;
+ const before=trace.slice(0,trace.indexOf(failure));
+ const baseline=before.slice().reverse().find((s:any)=>s.action===failure.action&&s.selector===failure.selector&&
+  typeof s.expected==='string'&&s.expected!==failure.expected&&s.actual===failure.actual);
+ if(!baseline)return;
+ const between=before.slice(before.indexOf(baseline)+1);
+ const inputs=between.filter(s=>userInputs.has(s.action));
+ if(!inputs.length||between.some(s=>s.action?.startsWith('assert')||s.action==='captureText'||s.action==='capturePixels'||s.action==='setupFixture'))return;
+ return {action:failure.action,selector:failure.selector,expected:failure.expected,baseline:baseline.expected,
+  inputs:inputs.slice(0,8).map(s=>[s.action,s.selector,s.value].filter(Boolean).join(' '))};
+}
+
+export function repeatedUnobservedTransitions(current:DiagnosticFailurePath[],history:DiagnosticFailurePath[]){
+ return current.filter(route=>route.outcome&&history.some(old=>old.verificationId!==route.verificationId&&old.entry===route.entry&&
+  old.requirementIds.some(id=>route.requirementIds.includes(id))&&old.outcome?.action===route.outcome!.action&&
+  old.outcome.selector===route.outcome!.selector&&old.outcome.expected===route.outcome!.expected&&old.outcome.baseline===route.outcome!.baseline));
+}
+
+export function requireIntermediateObservation(steps:{action:string;selector:string;expected:string}[],outcome:UnchangedOutcome){
+ let input=false,observed=false;
+ const priorAssertions=new Set<string>();
+ for(const step of steps){
+  if(['setupFixture','reload','goto','restart'].includes(step.action)){
+   input=false;observed=false;priorAssertions.clear();
+  }
+  if(input&&step.action===outcome.action&&step.selector===outcome.selector&&step.expected===outcome.expected&&!observed)
+   throw Error('CHECKER_PLAN_INVALID: Before repeating '+outcome.action+' '+outcome.selector+', assert an intermediate effect of the input, or end the probe at that earlier observation.');
+  if(step.action.startsWith('assert')){
+   const key=JSON.stringify([step.action,step.selector,step.expected]);
+   if(!input)priorAssertions.add(key);
+   else if(!priorAssertions.has(key)&&(step.selector!==outcome.selector||step.action!==outcome.action||step.expected!==outcome.baseline))observed=true;
+  }
+  if(userInputs.has(step.action))input=true;
+ }
+}
+
+export type DiagnosticFailurePath=FailedPath & {outcome?:UnchangedOutcome;missingNamespace?:string;checkId?:string;timeoutMs:number;stepTimeouts:(number|undefined)[];probeDigest:string;entry:string;requirementIds:string[];reportRef:string};
+
+/** The caller supplies a published, candidate/contract/environment-bound diagnostic receipt.
+ * Only an aligned, actually failed input prefix from its sealed plan can constrain a retry. */
+export async function diagnosticFailurePaths(file:string,report:any,contract:AcceptanceContract,original:string){
+ const paths:DiagnosticFailurePath[]=[];
+ const dir=path.dirname(file);
+ if(report.status!=='FAIL'||report.unchanged!==true||report.reportRef!==file||report.planRef!==path.join(dir,'plan.json'))return paths;
+ let plan;
+ try{
+  plan=JSON.parse(await readBoundedArtifact(dir,'plan.json',2*1024*1024));
+  if(plan.purpose!=='DIAGNOSTIC'||plan.diagnosticId!==report.diagnosticId||plan.candidateId!==report.candidateId||
+     plan.environment!==report.environment||plan.planDigest!==report.planDigest||plan.contractDigest!==contract.digest||
+     validateAssignedPlan(plan,contract,original,report.requirementIds)!==report.planDigest)return paths;
+ }catch{return paths;}
+ return browserFailurePaths(file,plan,report,report.diagnosticId,'diagnosticId');
+}
+
+/** Use the published formal verification and its immutable plan in the current environment. */
+export async function formalBrowserFailurePaths(root:string,state:any,id:string){
+ if(!/^\d+-\d+$/.test(id)||id!==state.verificationId)return [];
+ const record=state.planRecords?.find((r:ReusablePlan)=>r.verificationId===id&&r.environment===state.planEnvironment&&
+  r.contractDigest===state.acceptanceContract?.digest&&r.candidateId===state.candidateId);
+ if(!record)return [];
+ const dir=path.join(await fs.realpath(root),'verifications',id);
+ if(await fs.realpath(dir)!==dir)throw Error('Escaped formal verification directory');
+ const file=path.join(dir,'report.json');
+ const bytes=await readBoundedArtifact(dir,'plan.json',2*1024*1024);
+ if(createHash('sha256').update(bytes).digest('hex')!==record.fileDigest)throw Error('Recorded plan changed after sealing: '+id);
+ if(await fs.realpath(file)!==file)throw Error('Escaped formal verification report');
+ const plan=JSON.parse(bytes),report=state.history?.findLast((h:any)=>h.result?.verificationId===id)?.result;
+ if(!report)return [];
+ if(report.verificationId!==id||report.purpose==='DIAGNOSTIC'||report.status!=='FAIL'||report.unchanged!==true||
+  report.candidateId!==record.candidateId||report.contractDigest!==record.contractDigest||report.planDigest!==record.planDigest||
+  plan.candidateId!==record.candidateId||plan.planDigest!==record.planDigest||
+  validatePlan(plan,state.acceptanceContract,state.originalRequest)!==record.planDigest)return [];
+ return browserFailurePaths(file,plan,report,id,'verificationId');
+}
+
+function browserFailurePaths(file:string,plan:any,report:any,id:string,idField:'verificationId'|'diagnosticId'){
+ const paths:DiagnosticFailurePath[]=[];
+ const setup:unknown[]=[];
+ for(const check of plan.checks){
+  if(check.method==='command')setup.push(execution(check));
+  if(check.method!=='browser'||!check.required||typeof check.service?.file!=='string')continue;
+  const o=report.observations.find((row:any)=>row.check===check.id&&row.method==='browser'&&row.status==='FAIL'&&
+   (idField!=='diagnosticId'||row.purpose==='DIAGNOSTIC')&&row[idField]===id&&row.candidateId===report.candidateId&&
+   row.contractDigest===report.contractDigest&&row.planDigest===report.planDigest&&row.failureKind==='ASSERTION_FAILED');
+  const length=o&&failedBrowserPrefix(check,o);
+  const failure=length&&o.observations.find((step:any)=>step.status==='FAIL');
+  const missingNamespace=failure?.action==='setupFixture'&&/^Error: page\.evaluate: Error: Missing application fixture namespace(?:\n|$)/.test(failure.error)
+   ? /^(?:window\.)?(__[a-zA-Z][a-zA-Z0-9_]*)\./.exec(failure.selector)?.[1]:undefined;
+  if(length)paths.push({outcome:unchangedOutcome(o.observations,failure),missingNamespace,checkId:check.id,length,digest:signature(check,setup,length),verificationId:id,
+   timeoutMs:check.timeoutMs,stepTimeouts:check.steps.slice(0,length).map((s:any)=>s.timeoutMs),probeDigest:signature(check,[],length),
+   entry:check.service.file,requirementIds:check.requirementIds,reportRef:file});
+ }
+ return paths;
 }
 
 export async function readFailedPaths(root:string,records:ReusablePlan[],candidate:string,contract:string,environment:string){
@@ -67,18 +181,17 @@ export async function readFailedPaths(root:string,records:ReusablePlan[],candida
   const bytes=await fs.readFile(path.join(dir,'plan.json'));
   if(createHash('sha256').update(bytes).digest('hex')!==r.fileDigest)throw Error('Recorded plan changed after sealing: '+r.verificationId);
   const setup:unknown[]=[];
-  for(const check of JSON.parse(bytes.toString()).checks){
+  const checks=JSON.parse(bytes.toString()).checks;
+  for(const check of checks){
    const o=report.observations.find((o:any)=>o.check===check.id&&o.verificationId===r.verificationId&&o.candidateId===candidate&&o.contractDigest===contract&&o.planDigest===r.planDigest);
    if(o?.status==='FAIL'&&o.failureKind!=='PREPARATION_FAILED'&&['browser','http','command'].includes(check.method)){
     let length=check.steps?.length??0;
     let browserWitness:string|undefined;
     let numeric=check.method==='command'?numericTarget(check,setup,length):undefined;
     if(check.method==='browser'){
-     const observed=(o.observations??[]).filter((s:any)=>s.action&&s.action!=='openFile');
-     const index=observed.findIndex((s:any)=>s.status==='FAIL');
-     const executed=check.steps.filter((s:any)=>s.action!=='restart');
-     if(index>=0&&observed.slice(0,index+1).every((s:any,i:number)=>executed[i]&&['action','selector','value','expected'].every(k=>s[k]===executed[i][k]))){
-      length=check.steps.indexOf(executed[index])+1;
+     const prefix=failedBrowserPrefix(check,o);
+     if(prefix!==undefined){
+      length=prefix;
       numeric=numericTarget(check,setup,length);
       browserWitness=countWitness(check,setup,length);
      }
@@ -91,7 +204,7 @@ export async function readFailedPaths(root:string,records:ReusablePlan[],candida
       numeric=numericTarget(check,setup,length);
      }
     }
-    failures.push({length,numeric,browserWitness,digest:signature(check,setup,length),verificationId:r.verificationId});
+    failures.push({length,numeric,browserWitness,digest:signature(check,setup,length,checks),verificationId:r.verificationId});
    }
    if(check.method==='command')setup.push(execution(check));
   }
@@ -103,8 +216,9 @@ export function rejectRepeatedPaths(plan:any,failures:FailedPath[]){
  const setup:unknown[]=[];
  for(const check of plan.checks){
   for(const f of failures){
+   if(f.requirementIds&&!f.requirementIds.some(id=>check.requirementIds?.includes(id)))continue;
    if((check.steps?.length??0)<f.length)continue;
-   if(signature(check,setup,f.length)===f.digest)throw Error('CHECKER_PLAN_INVALID: '+check.id+' repeats the failed execution from '+f.verificationId+
+   if(signature(check,setup,f.length,plan.checks)===f.digest)throw Error('CHECKER_PLAN_INVALID: '+check.id+' repeats the failed execution from '+f.verificationId+
     (f.length?' through step '+f.length:'')+'. Diagnose the first unproven transition and change the execution or add a discriminating observation before the failure. Preserve required outcomes.');
    if(f.browserWitness&&countWitness(check,setup,f.length)===f.browserWitness)
     throw Error('CHECKER_PLAN_INVALID: '+check.id+' repeats the failed count assertion from '+f.verificationId+' through step '+f.length+

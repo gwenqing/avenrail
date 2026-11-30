@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const output=path.resolve(process.argv[2]??path.join(root,'releases','avenrail-source.tgz'));
-const entries=['README.md','AGENTS.md','package.json','package-lock.json','tsconfig.json','.gitignore','.env.example','src','tests','scripts','examples','docs','.github','runtime','.dockerignore','.gitattributes'];
+const entries=['README.md','AGENTS.md','package.json','package-lock.json','tsconfig.json','tsconfig.tests.json','.gitignore','.env.example','src','tests','scripts','examples','docs','.github','runtime','.dockerignore','.gitattributes'];
 const staging=await fs.mkdtemp(joinTempPath(platformTmpdir(),'avenrail-source-package-'));
 try{
  const product=path.join(staging,'avenrail');await fs.mkdir(product);

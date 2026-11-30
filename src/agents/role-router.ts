@@ -1,3 +1,4 @@
+import type {ActionState} from '../state/run-state.js';
 import {modelConnection,type ModelConnection} from '../backends/model-connection.js';
 import {resolveCoverageQuotes} from '../acceptance/acceptance.js';
 import path from 'node:path';
@@ -41,7 +42,7 @@ export function parseRolePolicy(p:any):Policy{
         roles[key]=bindings.map(b=>{keys(b,['backend','model','connection']);
             if(b.connection!==undefined&&(typeof b.connection!=='string'||!Object.hasOwn(connections,b.connection)))throw Error('Unknown model connection');
             return {backend:backendId(b.backend),...b.connection?{connection:b.connection}:{},...b.model===undefined?{}:{model:modelId(b.model)}};});
-        if(new Set(roles[key].map(b=>b.backend)).size!==bindings.length)throw Error('Duplicate provider in '+key);
+        if(new Set(roles[key].map(b=>JSON.stringify(b))).size!==bindings.length)throw Error('Duplicate binding in '+key);
     }
     const allow:Policy['allow']={};
     for(const provider of ['codex','claude','opencode','codebuddy'] as const){
@@ -52,6 +53,7 @@ export function parseRolePolicy(p:any):Policy{
     return {version:1,...p.connections===undefined?{}:{connections},...p.maxCostUsd===undefined?{}:{maxCostUsd:p.maxCostUsd},independentReview:p.independentReview,independentRepairReview:p.independentRepairReview,maxCalls:budget(p.maxCalls,1),maxSwitches:budget(p.maxSwitches,0),roles,allow};
 }
 export function roleGroup(kind:string):Group{
+    if(kind==='reviewer'||kind==='supervisor')return kind;
     if(kind==='controller'||kind==='controller-format')return 'controller';
     if(kind==='executor')return 'executor';
     if(kind==='verifier'||kind==='semantic'||kind==='semantic-references')return 'verifier';
@@ -95,7 +97,12 @@ export function switchRoute(r:Router,next:Route,stopped:boolean){
     if(r.switches>=r.policy.maxSwitches)throw Error('ROLE_ROUTE_BLOCKED: switch budget exhausted');
     r.switches++;r.positions[next.key]=next.index;
 }
-export function beginRoute(r:Router,route:Route,state:any){
+type RouteIdentity = {
+    id:string; revision:number; candidateId:string; verificationId:string;
+    acceptanceContract?:{digest:string}; verification?:{planDigest:string}|null;
+};
+export type RouteReceipt=ReturnType<typeof beginRoute>;
+export function beginRoute(r:Router,route:Route,state:RouteIdentity){
     if(r.calls>=r.policy.maxCalls)throw Error('ROLE_ROUTE_BLOCKED: call budget exhausted');
     r.calls++;
 
@@ -115,21 +122,26 @@ export function writerDidNotAct(result:any){
         ?result.tools?.healthy===true&&result.tools?.confirmed===true&&result.tools?.toolCalls===0
         :result.noNativeAction===true);
 }
-export function deliveryRoute(state:any){
-    const r:Router=state.routing;if(!r)return;
+type ReviewState = Pick<ActionState,'routing'|'id'|'calls'|'candidateId'|'verificationId'|
+    'acceptanceContract'|'verification'|'lastCoverageReview'|'unsettledReviews'>;
+
+export function deliveryRoute(state:ReviewState){
+    const r=state.routing;if(!r)return;
     if(newRouter(parseRolePolicy(r.policy)).digest!==r.digest)throw Error('Role policy digest mismatch');
     const record=state.lastCoverageReview;
-    const call=state.calls.find((c:any)=>c.route?.id===record?.callId);
-    if(!call||call.status!=='GENERATED'||!call.stopConfirmed||call.route.policyDigest!==r.digest||
-        call.route.callKind!=='coverage'||call.route.runId!==state.id||call.route.candidateId!==state.candidateId||
-        call.route.contractDigest!==state.acceptanceContract?.digest||call.route.verificationId!==state.verificationId||
-        call.route.planDigest!==state.verification?.planDigest||record.accepted!==true||
-        !r.policy.roles.reviewer.some(b=>b.backend===call.route.backend&&b.connection===call.route.connection&&(b.model??null)===call.route.model&&
-            (b.connection?r.policy.connections?.[b.connection]?.provider:defaultProvider(b.backend))===(call.route.provider??defaultProvider(call.route.backend)))||
-        (r.policy.independentReview&&(r.writers.includes(call.route.backend)||r.writerProviders?.includes(call.route.provider??defaultProvider(call.route.backend))))||
-        state.unsettledReviews?.some((row:any)=>row.candidateId===state.candidateId)||
+    const call=state.calls.find(c=>c.route?.id===record?.callId);
+    const receipt=call?.route;
+    const backend=receipt?.backend;
+    if(!record?.callId||!call||!receipt||!backend||call.status!=='GENERATED'||!call.stopConfirmed||receipt.policyDigest!==r.digest||
+        receipt.callKind!=='coverage'||receipt.runId!==state.id||receipt.candidateId!==state.candidateId||
+        receipt.contractDigest!==state.acceptanceContract?.digest||receipt.verificationId!==state.verificationId||
+        receipt.planDigest!==state.verification?.planDigest||record?.accepted!==true||
+        !r.policy.roles.reviewer.some(b=>b.backend===backend&&b.connection===receipt.connection&&(b.model??null)===receipt.model&&
+            (b.connection?r.policy.connections?.[b.connection]?.provider:defaultProvider(b.backend))===(receipt.provider??defaultProvider(backend)))||
+        (r.policy.independentReview&&(r.writers.includes(backend)||r.writerProviders?.includes(receipt.provider??defaultProvider(backend))))||
+        state.unsettledReviews?.some(row=>row.candidateId===state.candidateId)||
         r.rejections.some(row=>row.candidateId===state.candidateId))throw Error('ROLE_REVIEW_BLOCKED: missing independent acceptance or unresolved candidate rejection');
-    return call.route;
+    return receipt;
 }
 
 // Exclusive slots share one run budget across the worker, its supervisor and restarts.
@@ -161,16 +173,28 @@ export async function recordRouteEvent(root:string,r:Router,kind:'call'|'switch'
     }finally{await fs.unlink(temporary);}
 }
 
-export async function verifyReviewReceipt(state:any,review:unknown){
+export async function verifyReviewReceipt(state:ReviewState & {root:string},review:unknown){
     const route=deliveryRoute(state);
     if(!route)return;
-    const index=state.calls.findIndex((c:any)=>c.route?.id===route.id);
+    const index=state.calls.findIndex(c=>c.route?.id===route.id);
     const call=state.calls[index];
     const directory=path.join(state.root,'calls',(index+1)+'-coverage');
     if(call.dir!==directory)throw Error('Invalid coverage receipt path');
     const onDisk=JSON.parse(await fs.readFile(path.join(directory,'route.json'),'utf8'));
+    if(typeof call.outputMessage!=='string')throw Error('Missing recorded coverage output');
     const claimed=resolveCoverageQuotes(JSON.parse(call.outputMessage),state.acceptanceContract);
     if(JSON.stringify(onDisk)!==JSON.stringify(route)||JSON.stringify(review)!==JSON.stringify(claimed))
         throw Error('Coverage verdict differs from recorded role output');
     return route;
+}
+
+
+// The supervisor and worker own separate router states but share a durable switch ledger.
+export async function syncSupervisorPosition(root:string,router:Router,key:string){
+    const dir=path.join(root,'role-routing','switch');
+    const slots=await fs.readdir(dir).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
+    for(const file of slots.filter(name=>/^\d+\.json$/.test(name)).sort((a,b)=>parseInt(b)-parseInt(a))){
+        const event=JSON.parse(await fs.readFile(path.join(dir,file),'utf8'));
+        if(event.to?.key===key){router.positions[key]=event.to.index;return;}
+    }
 }

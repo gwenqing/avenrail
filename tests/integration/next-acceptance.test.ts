@@ -1,7 +1,9 @@
+import {stageAcceptanceLoop,stageTestRuntime} from '../fixtures/test-runtime.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {digest,fileManifest} from '../../src/workspace/project.js';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 
@@ -10,16 +12,15 @@ test('outer Supervisor changes the rejected coverage request and verifies delive
  const parent=path.join(packageRoot,'.local');await fs.mkdir(parent,{recursive:true});
  const root=await fs.mkdtemp(path.join(parent,'supervised-schema-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const runtime=path.join(root,'runtime'),worker=path.join(runtime,'src','orchestration');
- await fs.mkdir(worker,{recursive:true});
- await fs.symlink(path.join(packageRoot,'node_modules'),path.join(runtime,'node_modules'));
- await fs.writeFile(path.join(runtime,'package.json'),'{"type":"module"}');
- const fixture=new URL('../fixtures/acceptance-loop.mjs',import.meta.url).href;
+ const fixture=pathToFileURL(await stageAcceptanceLoop(runtime)).href;
  await fs.writeFile(path.join(worker,'supervisor-worker.ts'),"process.argv.push('--schema-worker'); await import("+JSON.stringify(fixture)+");");
+ const runtimeId=digest(JSON.stringify(await fileManifest(path.join(runtime,'src'))));
+ const host=await stageTestRuntime(path.join(root,'host'));
  const driver=path.join(root,'driver.mjs');
- await fs.writeFile(driver,`import {runSupervised} from ${JSON.stringify(new URL('../../src/orchestration/supervisor.ts',import.meta.url).href)};
+ await fs.writeFile(driver,`import {runSupervised} from ${JSON.stringify(pathToFileURL(path.join(host,'src/orchestration/supervisor.ts')).href)};
  const result=await runSupervised({prompt:'Return 2.',maxSeconds:45,dataDir:${JSON.stringify(path.join(root,'data'))}},{runtimeRoot:${JSON.stringify(runtime)},pollMs:20});
  console.log(JSON.stringify({status:result.status,phase:result.supervision.phase,error:result.supervision.error,attempts:result.supervision.attempts,
- events:result.supervision.events.map(e=>e.action),roles:result.calls?.map(c=>c.role),delivery:result.delivery}));`);
+ versions:result.productVersions.map(v=>v.id),events:result.supervision.events.map(e=>e.action),roles:result.calls?.map(c=>c.role),delivery:result.delivery}));`);
  const run=spawnSync(process.execPath,['--import',path.join(packageRoot,'node_modules/tsx/dist/loader.mjs'),driver],{
   encoding:'utf8',timeout:55000,env:{...process.env,NODE_OPTIONS:'--experimental-vm-modules',AVENRAIL_CODEX_PATH:'/usr/bin/false'}});
  assert.equal(run.status,0,run.stderr);
@@ -30,6 +31,7 @@ test('outer Supervisor changes the rejected coverage request and verifies delive
   assert.fail(JSON.stringify(result)+'\n'+log.slice(-2400));
  }
  assert.equal(result.phase,'delivered');assert.equal(result.attempts,2);
+ assert.deepEqual(result.versions,[runtimeId]);
  assert.ok(result.events.includes('coverage-schema-recovery'));assert.equal(result.roles.filter((r:string)=>r==='coverage').length,2);
  assert.equal(result.roles.filter((r:string)=>r==='executor').length,1);assert.equal(result.roles.filter((r:string)=>r==='verifier').length,1);
  assert.equal(JSON.parse(await fs.readFile(path.join(result.delivery,'supervision.json'),'utf8')).status,'SUCCESS');
@@ -174,13 +176,14 @@ test('scoped verification runs only assigned requirements and cannot authorize d
    [['check-R1',['R1'],name==='scope-probe-complete'?'PASS':'FAIL',name==='scope-probe-complete'?'2\n':'1\n']]);
  }
  const complete=results['scope-probe-complete'];
- assert.deepEqual(complete.planningCalls,[['R1'],['R1','R2']]);
+ assert.deepEqual(complete.planningCalls,[['R1'],['R2']]);
  assert.deepEqual(complete.probe.commands,['--first','--first','--second']);
  assert.deepEqual(complete.probe.snapshots[1],{kind:'verify',formal:'',plans:0,delivered:false});
  assert.equal(complete.probe.formal.length,1);
  assert.equal(complete.probe.formal[0].verificationId,complete.verificationId);
  assert.deepEqual(complete.probe.formal[0].observations.filter((o:any)=>o.required).map((o:any)=>[o.check,o.stdout]),
   [['check-R1','2\n'],['check-R2','3\n']]);
+ assert.ok(complete.probe.formal[0].observations.filter((o:any)=>o.required).every((o:any)=>o.verificationId===complete.verificationId));
  assert.equal(complete.status,'SUCCESS',complete.error);
  assert.equal(complete.artifactExists,true);
  const failed=results['scope-probe-fails'];

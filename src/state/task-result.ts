@@ -15,7 +15,7 @@ export function taskResultSummary(result:any,data:string){
     result.lastRoleFailure?.necessaryCondition||supervisor?.phase||result.status;
   const evidence={run:result.root?path.join(result.root,'run.json'):result.evidence?.run,
     supervision:supervisor&&root?path.join(root,'supervision.json'):result.evidence?.supervision,
-    failure:supervisor?.roleReviewFailure?.ref??supervisor?.noProgress?.current??result.coverageEnvironmentBlock?.rawRef??result.configurationBlock?.rawRef??result.planningBlock?.rawRef??result.lastRoleFailure?.rawRef??result.evidence?.failure};
+    failure:result.evidence?.failure??supervisor?.roleReviewFailure?.ref??supervisor?.noProgress?.current??result.coverageEnvironmentBlock?.rawRef??result.configurationBlock?.rawRef??result.planningBlock?.rawRef??result.lastRoleFailure?.rawRef};
   return {id,status:result.status,phase:supervisor?.phase??result.phase,candidateId:result.candidateId||undefined,
     verificationId:result.verificationId||undefined,stopConfirmed:result.stopConfirmed,runRoot:root,
     error:String(reason).slice(0,512),evidence};

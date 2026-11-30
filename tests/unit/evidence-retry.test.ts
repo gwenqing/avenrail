@@ -188,7 +188,7 @@ test('a supervisor order survives replanning and restart until scoped evidence a
  const d=supervisorVerificationDecision(restored);
  assert.ok(d);
  assert.equal(d.request,'Reopen and inspect the saved record');
- assert.equal(d.authorization.supervisorRef,'diagnostic');
+ assert.equal(d.authorization?.supervisorRef,'diagnostic');
  restored.history.push({revision:8,decision:d,result:{status:'ERROR'}});
  restored.revision++;
  assert.equal(supervisorVerificationDecision(restored),undefined);

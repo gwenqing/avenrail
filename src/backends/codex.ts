@@ -52,9 +52,9 @@ export async function execute(input:NativeRequest){
   await fs.mkdir(input.dir,{recursive:true});await fs.writeFile(path.join(input.dir,'summary.json'),JSON.stringify(failure));return failure;
  }
  const prefix=[...toolOverrides,'--ask-for-approval','never',...(input.scoped?['--disable','shell_snapshot']:[]),...(input.scoped?['--disable','apps','--disable','plugins','--disable','remote_plugin','-c','agents.enabled=false']:[]),...(input.authStore?['-c','cli_auth_credentials_store="ephemeral"']:[])];
- const writeRoots=[...(input.sandbox==='read-only'?[]:[input.work]),...(input.scratch?[input.scratch]:[])];
+ const writeRoots=[...(input.sandbox==='read-only'?[]:(input.writeRoots??[input.work])),...(input.scratch?[input.scratch]:[])];
  if(input.scoped)prepareIsolationRoots(writeRoots);
- const fsPolicy=scopedFilesystem({readRoots:[input.work,...input.readRoots??[]],writeRoots,credentialRoots:writeRoots,executables:[process.execPath,codexPath]});
+ const fsPolicy=scopedFilesystem({readRoots:[input.work,...input.readRoots??[]],writeRoots,credentialRoots:writeRoots,readOnlyRoots:input.readOnlyRoots,denyRoots:input.denyRoots,executables:[process.execPath,codexPath]});
  const shellEnv='{'+Object.entries({...input.taskEnvironment,PATH:process.env.PATH??'/usr/bin:/bin',HOME:input.scratch??input.work,TMPDIR:input.scratch??input.work,LANG:'en_US.UTF-8'}).map(([key,value])=>JSON.stringify(key)+'='+JSON.stringify(value)).join(',')+'}';
  const policy=input.scoped?['-c','default_permissions="avenrail-role"','-c','permissions.avenrail-role.filesystem='+fsPolicy,'-c','shell_environment_policy.inherit="none"','-c','shell_environment_policy.set='+shellEnv,...(input.loopback||input.dependencyNetwork?['--enable','network_proxy','-c','permissions.avenrail-role.network.enabled=true','-c','permissions.avenrail-role.network.allow_local_binding=true','-c','permissions.avenrail-role.network.domains='+'{'+[...(input.loopback?['"localhost"="allow"','"127.0.0.1"="allow"','"::1"="allow"']:[]),...(input.dependencyNetwork?['"registry.npmjs.org"="allow"']:[])].join(',')+'}']:['-c','permissions.avenrail-role.network.enabled=false'])]:['--sandbox',input.sandbox??'workspace-write'];
  const extra=['--skip-git-repo-check',...(input.schema?['--output-schema',input.schema]:[])];
@@ -96,7 +96,7 @@ export async function execute(input:NativeRequest){
  }
  return await finish();
  async function finish(){
-  let raw='',stderr='';try{raw=await fs.readFile(path.join(input.dir,'stdout.jsonl'),'utf8');}catch{}try{stderr=await fs.readFile(path.join(input.dir,'stderr.log'),'utf8');}catch{}
+  let raw='',stderr='';try{if(out)raw=await fs.readFile(path.join(input.dir,'stdout.jsonl'),'utf8');}catch{}try{if(err)stderr=await fs.readFile(path.join(input.dir,'stderr.log'),'utf8');}catch{}
   // Only an intact stream consisting exclusively of lifecycle/error events proves no tool ran.
   const parsed=parseEvents(raw);
   facts.noNativeAction=!parsed.malformed&&raw.endsWith('\n')&&parsed.errors.length>0&&

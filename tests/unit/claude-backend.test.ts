@@ -65,6 +65,20 @@ const fixtureRunner:BrokerRunner=(signal,onStop)=>async request=>{
  try{await owned.close;const result=await owned.stop();onStop(result.confirmed);return {...result,stdout,stderr,timedOut};}
  finally{clearTimeout(timer);signal.removeEventListener('abort',stop);}
 };
+test('a preflight failure cannot consume an earlier Claude transcript or broker file',async t=>{
+ const dir=await fs.mkdtemp(path.join(tmpdir(),'avenrail-claude-stale-'));
+ t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ await fs.writeFile(path.join(dir,'stdout.jsonl'),JSON.stringify({type:'result',session_id:'old-session',
+  subtype:'success',is_error:false,result:'previous response',total_cost_usd:3})+'\n');
+ await fs.writeFile(path.join(dir,'stderr.log'),'401 Unauthorized');
+ const config=path.join(dir,'mcp-private.json');await fs.writeFile(config,'previous invocation');
+ const result=await executeClaude({dir,work:dir,prompt:'fixture',scoped:true,sandbox:'read-only',
+  deadline:Date.now()+5000,signal:new AbortController().signal},{executable:path.join(dir,'missing-cli')});
+ assert.equal(result.status,'BLOCKED');assert.notEqual(result.threadId,'old-session');
+ assert.notEqual(result.reportedCostUsd,3);assert.notEqual(result.outputMessage,'previous response');
+ assert.notEqual((result.failure as {category:string}).category,'AUTH');
+ assert.equal(await fs.readFile(config,'utf8'),'previous invocation');
+});
 async function adapterCase(name:string,extra:any={}){
  const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-claude-'));const work=path.join(root,'work'),dir=path.join(root,'call');await fs.mkdir(work);
  const signal=new AbortController();let timer:NodeJS.Timeout|undefined;

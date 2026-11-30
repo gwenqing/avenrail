@@ -1,20 +1,17 @@
 import {createRunStore} from '../state/run-store.js';
-import {verifyGroupEvidence} from '../verification/group-evidence.js';
-import {validateRepositoryPatchChecks} from '../delivery/repository-patch.js';
 import {toolPreflightEvidence} from './inspection.js';
 import {registeredVerificationIds} from './verification-scope.js';
 import {repeatedPreflightAfterReplan,supervisionHistory,adviceTargets,checkLiveAdvice,describeLiveAdvice,inLiveScope,makeLiveRequest,optionalLive,type LiveRequest,type LiveAdvice,type LiveResult} from './supervisor-live.js';
 import {runConnection} from '../backends/model-connection.js';
-import {verifyReviewReceipt,newRouter,parseRolePolicy} from '../agents/role-router.js';
-import {readDeliveryReport} from '../delivery/review-bundle.js';
-import {deferredDeliveryFailures} from '../delivery/delivery.js';
+import {newRouter,parseRolePolicy} from '../agents/role-router.js';
 import {SupervisorProgressMonitor} from './supervisor-progress.js';
-import {currentScopeAudit} from '../acceptance/scope-audit.js';
-import {currentCandidateReadiness} from '../agents/implementation-handoff.js';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {setTimeout as delay} from 'node:timers/promises';
+import {waitForSupervisorInput,type SupervisorRecord} from './supervisor-lifecycle.js';
+import {publishSupervisedDelivery} from './supervisor-delivery.js';
+export {validateSupervisedDelivery} from './supervisor-delivery.js';
+import type {LeasedRunState} from '../state/run-state.js';
 import {superviseInHost,type HostRequest} from './supervisor-host.js';
 import {isDeepStrictEqual} from 'node:util';
 import {spawnSupervised,inProcessScope} from '../runtime/process-scope.js';
@@ -22,17 +19,15 @@ import {monitorOwned} from '../runtime/process.js';
 import {acquireLease,assertControlLocation} from '../workspace/workspace.js';
 import {recoverInterruptedRun} from './crash-recovery.js';
 import {armDeadline} from '../runtime/deadline-timer.js';
-import {atomic} from './run.js';
-import {fileManifest,sameFiles,digest} from '../workspace/project.js';
-import {coverageIdentity,finalizationBinding,coverageGate,priorCoverageContracts,coverageSchema,validateCoverageReply} from '../acceptance/coverage.js';
-import {correctionOutputSchema} from '../acceptance/coverage-recovery.js';
-import {bindCoverageSchema,resolveCoverageQuotes,validatePlan} from '../acceptance/acceptance.js';
+import {atomic} from '../state/atomic.js';
+import {fileManifest,digest} from '../workspace/project.js';
 import {backendId,modelId,type BackendId} from '../backends/types.js';
 import {loadTaskEnvironment} from '../runtime/task-environment.js';
 import type {RunNextInput} from './next.js';
-import {archivedVerificationRuntime,canonicalRuntime,stoppedRolePreflight,diagnoseLiveHandoff,diagnoseStoppedWorker,repairSupervisorRuntime,rejectedFixtureEvidence,runtimeDependencies} from './supervisor-runtime.js';
+import {archivedVerificationRuntime,canonicalRuntime,stoppedRolePreflight,diagnoseLiveHandoff,diagnoseStoppedWorker,repairSupervisorRuntime,rejectedFixtureEvidence,approvedRuntimeEntry,checkArchivedSource} from './supervisor-runtime.js';
 import {supervisorSchema,supervisorDecision,supervisorFailureSignature,repairFailureSignature,preserveSupervisorScope,supervisorModelSelection,supervisorDiagnosticRoots} from './supervisor-policy.js';
 
+type SupervisedRun=LeasedRunState & {archivedRecoveries?:object[];crashRecoveries?:{rawState:string}[]};
 export type SupervisedProgress={runId:string;status:string;phase:string;attempt:number;action?:string;reason?:string;adviceRef?:string;activeCall?:string|null};
 export type SupervisedInput=RunNextInput&{supervisorModel?:string|null;stallSeconds?:number;milestoneSeconds?:number;useInstalledRuntime?:boolean;recoveryVerificationId?:string;onProgress?:(event:SupervisedProgress)=>void};
 type Options={runtimeRoot?:string;pollMs?:number;compactResult?:boolean};
@@ -62,7 +57,7 @@ export async function runSupervised(input:SupervisedInput,options:Options={}) {
     const deadline=input.unlimited||saved?.unlimited?null:saved?
         input.additionalSeconds?Math.max(Date.now(),saved.deadline)+input.additionalSeconds*1000:saved.deadline:
         Date.now()+input.maxSeconds*1000;
-    return superviseInHost({input:{...input,dataDir:data},options,identity:{id,runId,deadline,extensions:saved?.budgetExtensions?.length??0},restart:0});
+    return superviseInHost({input:{...input,dataDir:data},options,identity:{id,runId,deadline,hostVersion:digest(JSON.stringify(await fileManifest(path.join(canonicalRuntime,'src')))),extensions:saved?.budgetExtensions?.length??0},restart:0});
 }
 
 export async function runSupervisorSession(request:HostRequest,notice:(m:{progress:SupervisedProgress}|{recorded:string})=>void,signal:AbortSignal){
@@ -85,8 +80,9 @@ export async function runSupervisorSession(request:HostRequest,notice:(m:{progre
     }finally{await lease.release();}
 }
 
-async function supervise(input:SupervisedInput,request:HostRequest,data:string,root:string,id:string,ownerSession:string,savedRun:any,signal:AbortSignal) {
-    const options=request.options,prior=await optional(path.join(root,'supervisor.json'));
+async function supervise(input:SupervisedInput,request:HostRequest,data:string,root:string,id:string,ownerSession:string,savedRun:SupervisedRun|null,signal:AbortSignal) {
+    const options=request.options;
+    const prior:SupervisorRecord|null=await optional(path.join(root,'supervisor.json'));
     if(savedRun?.status==='SUCCESS'&&(!prior||prior.status==='SUCCESS')&&!request.restart)throw Error('Completed tasks cannot be supervised again');
     if(input.useInstalledRuntime&&(!savedRun?.stopConfirmed||savedRun.status==='RUNNING'||savedRun.status==='SUCCESS'))
         throw Error('Installed runtime selection requires a confirmed stopped, unfinished task');
@@ -107,10 +103,9 @@ async function supervise(input:SupervisedInput,request:HostRequest,data:string,r
         throw Error('Additional seconds must be positive');
     const deadline=request.identity.deadline??Infinity;
     const abort=new AbortController(),cancel=()=>abort.abort();
-    const record:any=prior??{id,startedAt:Date.now(),events:[],attempts:0,repairs:[]};
-    Object.assign(record,{status:'RUNNING',phase:'starting',model,modelMode,backend,stallSeconds,milestoneSeconds,deadline:unlimited?null:deadline,
+    const record:SupervisorRecord={...(prior??{id,startedAt:Date.now(),events:[],attempts:0,repairs:[]}),status:'RUNNING',phase:'starting',model,modelMode,backend,stallSeconds,milestoneSeconds,deadline:unlimited?null:deadline,
         ownerSession,runId:request.identity.runId,
-        runtime:input.useInstalledRuntime?canonicalRuntime:prior?.runtime??path.resolve(options.runtimeRoot??canonicalRuntime)});
+        runtime:input.useInstalledRuntime?canonicalRuntime:prior?.runtime??path.resolve(options.runtimeRoot??canonicalRuntime)};
     delete record.roleReviewFailure;
     delete record.endedAt;
     delete record.error;
@@ -124,7 +119,7 @@ async function supervise(input:SupervisedInput,request:HostRequest,data:string,r
         record.routing??=configured;
     }
     preserveSupervisorScope(record,savedRun??{originalRequest:input.prompt});
-    let state:any=savedRun;
+    let state=savedRun;
     let next:RunNextInput={...input,connection,dataDir:data,runId:input.resumeId?undefined:record.runId};
     if(!input.resumeId&&!unlimited)next.maxSeconds=Math.max(0.001,(deadline-Date.now())/1000);
     delete next.onRecorded;
@@ -159,7 +154,7 @@ async function supervise(input:SupervisedInput,request:HostRequest,data:string,r
         const entry=publicEvent({at:Date.now(),action,reason,adviceRef});
         record.events.push(entry);await save();report({action,reason:entry.reason,adviceRef});
     }
-    async function loadState(){
+    async function loadState():Promise<SupervisedRun|null>{
         if(!record.runId)return null;
         const loaded=await optional(path.join(data,'runs',record.runId,'run.json'));
         if(!loaded)return null;
@@ -167,7 +162,17 @@ async function supervise(input:SupervisedInput,request:HostRequest,data:string,r
         preserveSupervisorScope(record,loaded);
         return loaded;
     }
-    async function reviewLive(request:LiveRequest,observed:any,directory:string,signal:AbortSignal):Promise<LiveAdvice>{
+    async function settleWorkerAttempt(){
+        state=await loadState();
+        if(state&&(state.status==='RUNNING'||!state.stopConfirmed)){
+            record.phase='recovering';await save();
+            try{state=await recoverSupervisedWorker(data,record.runId);}
+            catch(error){throw Error('STOP_UNCONFIRMED: failed to settle the supervised worker: '+String(error));}
+            preserveSupervisorScope(record,state);
+            await event('recovered','已重新取得任务锁并确认进程清理，保留中断现场。');
+        }
+    }
+    async function reviewLive(request:LiveRequest,observed:SupervisedRun,directory:string,signal:AbortSignal):Promise<LiveAdvice>{
         const root=path.join(data,'runs',record.runId);
         if(observed.id!==record.runId||observed.root!==root||!inLiveScope(request,observed)||request.revision!==observed.revision)
             throw Error('Stale live supervisor request');
@@ -190,6 +195,10 @@ async function supervise(input:SupervisedInput,request:HostRequest,data:string,r
         await save();
         return false;
     }
+    function resumeRequest():RunNextInput {
+        return {prompt:'',resumeId:record.runId,dataDir:data,maxSeconds:input.maxSeconds,unlimited,
+            rolePolicy:policy,connection,followUps:input.followUps};
+    }
     async function prepareCoverageRecovery(initial=false){
         const blocked=state?.configurationBlock;
         if(state?.status!=='BLOCKED'||!state.stopConfirmed||blocked?.role!=='coverage'||blocked.code!=='invalid_json_schema'||
@@ -201,37 +210,10 @@ async function supervise(input:SupervisedInput,request:HostRequest,data:string,r
             record.coverageRecoveryRequests.push(blocked.requestKey);
             await event('coverage-schema-recovery','覆盖审查的请求格式被拒绝。保留原候选和验收报告，改用基础响应格式，并在本地校验全部原始约束。',blocked.rawRef);
         }
-        const preferences=initial?next:{dataDir:data,maxSeconds:input.maxSeconds,unlimited,rolePolicy:policy,connection,followUps:input.followUps};
+        const preferences=initial?next:resumeRequest();
         next={...preferences,
             prompt:'',runId:undefined,resumeId:record.runId,supervisorCoverageRetry:blocked.requestKey};
         return true;
-    }
-    async function waitForInput(){
-        const inbox=path.join(state.root,'operator-observations','inbox');
-        record.status='NEEDS_INPUT';record.phase='waiting-input';await save();
-        while(!abort.signal.aborted){
-            const names:string[]=await fs.readdir(inbox).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
-            const fresh=names.filter(name=>name.endsWith('.json')&&!record.waiting.seen.includes(name));
-            if(fresh.length||record.waiting.recheckAt&&Date.now()>=record.waiting.recheckAt){
-                record.wakeObservations=[...new Set([...(record.wakeObservations??[]),...fresh])];
-                delete record.waiting;delete record.error;record.status='RUNNING';record.phase='recovering';
-                if(fresh.length)await event('input-received','收到新的任务现场说明，原任务将重新核实并继续。');
-                else await event('provider-recheck','暂时性服务故障的等待时间已到，将在原预算内重新检查。');
-                break;
-            }
-            await delay(1000,undefined,{signal:abort.signal}).catch(()=>{});
-        }
-    }
-    async function publishDelivery(){
-        if(record.routing?.digest!==state.routing?.digest)throw Error('Supervised routing policy changed');
-        await validateSupervisedDelivery(state);
-        await atomic(path.join(state.delivery,'supervision.json'),{status:'SUCCESS',supervisorId:id,
-            model,backend,candidateId:state.candidateId,verificationId:state.verificationId,
-            requirements:state.acceptanceContract.requirements.length,attempts:record.attempts,
-            repairs:record.repairs.length,events:record.events.map(publicEvent),
-            independentlyRecheckedAt:Date.now()});
-        record.status='SUCCESS';record.phase='delivered';record.endedAt=Date.now();await save();
-        return {...state,supervision:record};
     }
     signal.addEventListener('abort',cancel,{once:true});
     const clearDeadline=armDeadline(deadline,cancel);
@@ -247,10 +229,10 @@ async function supervise(input:SupervisedInput,request:HostRequest,data:string,r
                 state=await loadState();
                 if(!state?.stopConfirmed||['RUNNING','SUCCESS'].includes(state.status))
                     throw Error('Archived recovery requires a confirmed stopped, unfinished task');
-                await archivedVerificationRuntime(state,recoveryVerificationId,backend,taskModel,taskEnv.digest);
+                await archivedVerificationRuntime(state,input.recoveryVerificationId,backend,taskModel,taskEnv.digest);
                 const verification=state.verification;
                 const ref=path.join(root,'archived-recovery-'+randomUUID()+'.json');
-                const recovery={verificationId:recoveryVerificationId,previousVerificationId:verification?.verificationId,
+                const recovery={verificationId:input.recoveryVerificationId,previousVerificationId:verification?.verificationId,
                     candidateId:state.candidateId,runtime:record.runtime};
                 if(verification&&(!state.history.some((entry:any)=>isDeepStrictEqual(entry.result,verification))))
                     throw Error('Cannot clear active verification until its complete report is in history');
@@ -265,19 +247,13 @@ async function supervise(input:SupervisedInput,request:HostRequest,data:string,r
                 await event('archived-runtime-selected','Recovered the recorded CLI source for historical verification '+recoveryVerificationId+'.',ref);
             }finally{await lease.release();}
         }
-        if(!record.recoveryVerificationId&&prior?.repairs?.length&&record.runtime!==canonicalRuntime){
-            const approval=await read(prior.repairs.at(-1).approval);
-            if(record.runtime!==approval.runtime||!sameFiles(approval.manifest,await fileManifest(record.runtime)))
-                throw Error('Approved supervisor runtime changed on disk');
-            if(approval.dependencies)await runtimeDependencies(record.runtime,approval.dependencies);
-        }
         if(request.restart)await event('supervisor-restarted','监督进程中断，已重新取得原任务的监督锁并检查现场。');
-        if(state?.status==='SUCCESS')return await publishDelivery();
+        if(state?.status==='SUCCESS')return await publishSupervisedDelivery(state,record,publicEvent,save);
         if(request.restart&&state&&(state.status==='RUNNING'||!state.stopConfirmed)){
             state=await recoverSupervisedWorker(data,record.runId);
             preserveSupervisorScope(record,state);
         }
-        if(state&&['BUDGET_EXHAUSTED','DEADLINE'].includes(state.status)&&request.restart&&!input.additionalSeconds&&!unlimited&&!abort.signal.aborted){
+        if(state&&(state.status==='BUDGET_EXHAUSTED'||state.status==='DEADLINE')&&request.restart&&!input.additionalSeconds&&!unlimited&&!abort.signal.aborted){
             record.status=state.status;record.phase='stopped';
             return {...state,status:record.status,supervision:record};
         }
@@ -308,42 +284,47 @@ async function supervise(input:SupervisedInput,request:HostRequest,data:string,r
         }
         if(state)await prepareCoverageRecovery(true);
         if(record.waiting&&state){
-            if(request.restart){record.error=record.waiting.reason;await waitForInput();}
+            if(request.restart){record.error=record.waiting.reason;await waitForSupervisorInput(state.root,record,abort.signal,save,event);}
             else {delete record.waiting;await event('input-resumed','已收到显式恢复请求，重新核实等待条件。');}
         }
         workerLoop: while(!abort.signal.aborted){
+            let compiled=record.runtime===canonicalRuntime&&import.meta.url.endsWith('.js');
+            let expectedProductVersion:string|undefined;
+            if(record.recoveryVerificationId){
+                expectedProductVersion=path.basename(record.runtime);
+                await checkArchivedSource(record.runtime,expectedProductVersion);
+            }else if(record.runtime===canonicalRuntime){
+                expectedProductVersion=request.identity.hostVersion;
+                if(expectedProductVersion&&digest(JSON.stringify(await fileManifest(path.join(record.runtime,'src'))))!==expectedProductVersion)
+                    throw Error('Worker source changed since CLI invocation');
+            }else if(record.repairs.length){
+                ({compiled,expectedProductVersion}=await approvedRuntimeEntry(root,record.runtime,record.repairs.at(-1)!.approval));
+            }
             record.phase='running';record.attempts++;await save();
             const attempt=path.join(root,'attempts',String(record.attempts));await fs.mkdir(attempt,{recursive:true});
-            await atomic(path.join(attempt,'request.json'),next);
-            const result=await runSupervisedWorker({runtime:record.runtime,directory:attempt,data,record,
+            await atomic(path.join(attempt,'request.json'),{...next,expectedProductVersion});
+            const result=await runSupervisedWorker({runtime:record.runtime,compiled,directory:attempt,data,record,
                 reviewLive,onLiveAdvice:({request,advice,ref})=>event('live-review',
                     [request.stage,request.issue.kind,advice.action,describeLiveAdvice(advice)].join(' · '),ref),
                 pollMs:options.pollMs??1500,stallMs:stallSeconds*1000,outcomeStallMs:milestoneSeconds*1000,signal:abort.signal,
                 deadline,onProgress:progress=>report({activeCall:progress.activeCall,action:progress.stalled?'stalled':'role',
                     reason:progress.reason??undefined}),onRecorded:async runId=>{record.runId=runId;input.onRecorded?.(runId);await save();}});
-            state=await loadState();
-            if(state&&(state.status==='RUNNING'||!state.stopConfirmed)){
-                record.phase='recovering';await save();
-                try{state=await recoverSupervisedWorker(data,record.runId);}
-                catch(error){throw Error('STOP_UNCONFIRMED: failed to settle the supervised worker: '+String(error));}
-                preserveSupervisorScope(record,state);
-                await event('recovered','已重新取得任务锁并确认进程清理，保留中断现场。');
-            }
+            await settleWorkerAttempt();
             if(abort.signal.aborted)break;
-            if(state&&['BUDGET_EXHAUSTED','DEADLINE'].includes(state.status)){
+            if(state&&(state.status==='BUDGET_EXHAUSTED'||state.status==='DEADLINE')){
                 record.status=state.status;record.phase='stopped';break;
             }
             if(state?.status==='SUCCESS'){
-                return await publishDelivery();
+                return await publishSupervisedDelivery(state,record,publicEvent,save);
             }
             if(state?.status==='BLOCKED'&&state.stopConfirmed&&state.coverageEnvironmentBlock){
                 record.status='NEEDS_ATTENTION';record.phase='coverage-environment-blocked';
-                record.error=redact(state.error);
-                await event('coverage-environment-blocked',record.error,state.coverageEnvironmentBlock.rawRef);
+                record.error=state.error===undefined?undefined:redact(state.error);
+                await event('coverage-environment-blocked',record.error??'Coverage environment blocked',state.coverageEnvironmentBlock.rawRef);
                 break;
             }
             const failure=result.roleReviewFailure;
-            const pending=state?.calls?.[state.pendingRoleReview-1];
+            const pending=state?.calls?.[(state.pendingRoleReview??0)-1];
             if(state?.status==='BLOCKED'&&state.stopConfirmed&&pending?.stopConfirmed&&failure&&
                 pending.dir===path.join(state.root,'calls',failure.call)&&
                 isDeepStrictEqual(pending.recoveryIssue,failure.issue)){
@@ -369,7 +350,7 @@ async function supervise(input:SupervisedInput,request:HostRequest,data:string,r
                 workerResult:path.join(attempt,'result.json'),runRoot:state?.root,runtime:record.runtime};
             await atomic(path.join(attempt,'diagnostic.json'),diagnostic);
             if(await seenFailure(fingerprint,path.join(attempt,'diagnostic.json')))break;
-            record.phase='diagnosing';await event('diagnose',result.stalled?'任务推进受阻（'+result.progress.reason+'），已停止并保留现场':'执行已停止，正在诊断失败记录');
+            record.phase='diagnosing';await event('diagnose',result.termination==='stalled'?'任务推进受阻（'+result.progress.reason+'），已停止并保留现场':'执行已停止，正在诊断失败记录');
             if(record.runtime===canonicalRuntime&&state){
                 const probe=await stoppedRolePreflight(state,path.join(data,'runs',record.runId),deadline,abort.signal);
                 if(probe){
@@ -391,17 +372,16 @@ async function supervise(input:SupervisedInput,request:HostRequest,data:string,r
                     }
                     record.preflightRecoveries.push(key);
                     await event('host-preflight-recovered','宿主在原角色目录重新验证了工具隔离；恢复 Controller，由原验收门补齐缺失证据。',ref);
-                    next={prompt:'',resumeId:record.runId,dataDir:data,maxSeconds:input.maxSeconds,unlimited,rolePolicy:policy,connection,
-                        followUps:input.followUps,observationFile:ref};
+                    next={...resumeRequest(),observationFile:ref};
                     continue;
                 }
             }
             const routing=record.routing?{pending:record,router:record.routing,root:path.join(data,'runs',record.runId),state:state??{id:record.runId},save}:undefined;
-            const diagnosticRoots=routing?[path.join(record.runtime,'src'),path.join(attempt,'diagnostic.json'),...state?[path.join(state.root,'verifications')].filter(()=>Boolean(state.verificationId)):[]]:
+            const diagnosticRoots=routing?[path.join(record.runtime,'src'),path.join(attempt,'diagnostic.json'),...state?.verificationId?[path.join(state.root,'verifications')]:[]]:
                 await supervisorDiagnosticRoots(record.runtime,attempt,data,state);
             if(rejectedFixture)diagnosticRoots.push(rejectedFixture.sourceRef);
             const controllerFailure=state?.calls?.at(-1);
-            const maySwitch=routing&&controllerFailure?.route?.role==='controller'&&state.stopConfirmed&&
+            const maySwitch=routing&&controllerFailure?.route?.role==='controller'&&state?.stopConfirmed&&
                 (controllerFailure.status!=='GENERATED'||state.lastRoleFailure?.category==='PROTOCOL'||state.error?.includes('decision'));
             const diagnosisRequest={directory:path.join(attempt,'diagnosis'),
                 work:path.join(attempt,'agent-work'),readRoots:diagnosticRoots,
@@ -447,14 +427,13 @@ ${state?.executorModel??input.model??'default'}; model choice and total task dea
                     record.error=decision.nextRequest||decision.diagnosis;
                     const last=state.calls.at(-1),failure=state.lastRoleFailure;
                     const retryProvider=last?.stopConfirmed&&['BLOCKED','ERROR'].includes(last.status)&&
-                        ['QUOTA','NETWORK'].includes(last.failure?.category)&&failure?.rawRef===path.join(last.dir,'summary.json');
+                        last.failure && typeof last.failure==='object' && 'category' in last.failure && (last.failure.category==='QUOTA'||last.failure.category==='NETWORK')&&failure?.rawRef===path.join(last.dir,'summary.json');
                     const recheckAt=retryProvider?Date.now()+Math.min(900000,60000*2**Math.min(record.unchangedFailure,4)):undefined;
                     record.waiting={since:Date.now(),reason:redact(record.error),recheckAt,seen:[...(record.wakeObservations??[]),
                         ...(state.operatorObservations??[]).map((note:any)=>path.basename(note.rawRef))]};
-                    await waitForInput();
+                    await waitForSupervisorInput(state.root,record,abort.signal,save,event);
                     if(abort.signal.aborted)break workerLoop;
-                    next={prompt:'',resumeId:record.runId,dataDir:data,maxSeconds:input.maxSeconds,unlimited,
-                        rolePolicy:policy,connection,followUps:input.followUps};
+                    next=resumeRequest();
                     continue workerLoop;
                 }
                 if(decision.action==='repair-runtime'&&record.recoveryVerificationId){
@@ -496,7 +475,7 @@ ${state?.executorModel??input.model??'default'}; model choice and total task dea
             next={prompt:state?'':input.prompt,dataDir:data,resumeId:state?record.runId:undefined,runId:state?undefined:record.runId,
                 maxSeconds:record.runId||unlimited?input.maxSeconds:Math.max(0.001,(deadline-Date.now())/1000),
                 unlimited,observationFile:note,rolePolicy:policy,connection,
-                supervisorControllerFallback:maySwitch&&decision.action==='resume'&&decision.switchController===true?controllerFailure.route.id:undefined,
+                supervisorControllerFallback:maySwitch&&decision.action==='resume'&&decision.switchController===true?controllerFailure.route?.id:undefined,
                 ...state?{}:{repo:input.repo,executor:input.executor,model:input.model,envFile:input.envFile,
                     installDependencies:input.installDependencies,planGroupSize:input.planGroupSize,
                     maxDecisions:input.maxDecisions,maxWork:input.maxWork},
@@ -518,7 +497,7 @@ ${state?.executorModel??input.model??'default'}; model choice and total task dea
 /** A killed worker may also lose its lease daemon before session.json is finalized.
  * Reacquiring the OS lock performs identity-checked cleanup; never infer stop from
  * a dead worker PID, individual journal flags, or a stale in-memory run state. */
-export async function recoverSupervisedWorker(data:string,runId:string) {
+export async function recoverSupervisedWorker(data:string,runId:string):Promise<SupervisedRun> {
     if(path.basename(runId)!==runId)throw Error('Invalid supervised run ID');
     const root=path.join(data,'runs',runId);
     const lease=await acquireLease(data,runId);
@@ -531,14 +510,16 @@ export async function recoverSupervisedWorker(data:string,runId:string) {
     }finally{await lease.release();}
 }
 
-export async function runSupervisedWorker(input:{runtime:string;directory:string;data:string;record:any;pollMs:number;stallMs:number;outcomeStallMs?:number;
-    reviewLive?:(request:LiveRequest,state:any,directory:string,signal:AbortSignal)=>Promise<LiveAdvice>;
+export async function runSupervisedWorker(input:{runtime:string;compiled?:boolean;directory:string;data:string;record:{runId?:string;recoveryVerificationId?:string};pollMs:number;stallMs:number;outcomeStallMs?:number;
+    reviewLive?:(request:LiveRequest,state:SupervisedRun,directory:string,signal:AbortSignal)=>Promise<LiveAdvice>;
     onLiveAdvice?:(result:LiveResult)=>Promise<void>;
     signal:AbortSignal;deadline:number;onRecorded:(id:string)=>Promise<void>;onProgress?:(progress:ReturnType<SupervisorProgressMonitor['progress']['snapshot']>)=>void}) {
     if(input.reviewLive)await fs.writeFile(path.join(input.directory,'live-enabled'),String(Math.max(input.stallMs,input.pollMs*3)),{flag:'wx'});
     const out=await fs.open(path.join(input.directory,'worker.log'),'wx',0o600);
     const loader=path.join(input.record.recoveryVerificationId?canonicalRuntime:input.runtime,'node_modules/tsx/dist/loader.mjs');
-    const child=spawnSupervised(process.execPath,['--import',loader,path.join(input.runtime,'src/orchestration/supervisor-worker.ts'),input.directory],
+    const entry=input.compiled?[path.join(input.runtime,'lib/orchestration/supervisor-worker.js')]:
+        ['--import',loader,path.join(input.runtime,'src/orchestration/supervisor-worker.ts')];
+    const child=spawnSupervised(process.execPath,[...entry,input.directory],
         {cwd:input.runtime,env:process.env,detached:true,stdio:['ignore',out.fd,out.fd]});
     const owned=monitorOwned(child),stop=()=>{void owned.stop();};
     input.signal.addEventListener('abort',stop,{once:true});
@@ -631,91 +612,6 @@ export async function runSupervisedWorker(input:{runtime:string;directory:string
         if(lastRunId&&lastRunId!==result.id)throw Error('Worker changed its assigned run identity');
         await input.onRecorded(result.id);
     }
-    return {stalled,progress,progressRef,roleReviewFailure,error:result?.error??error??(!result?'Worker exited without a final result. Read worker.log.':undefined)};
-}
-
-// Match stored corrections to their original reviewer output before rechecking both observations.
-async function confirmedCorrections(state:any, verificationDir:string) {
-    const saved=state.lastCoverageReview;
-    if(!saved?.receipts?.length)return [];
-    const identity=coverageIdentity(state.verification);
-    if(!Object.entries(identity).every(([k,v])=>saved[k]===v)||saved.environment!==state.planEnvironment)
-        throw Error('Stale coverage adjudication');
-    for(const receipt of saved.receipts){
-        const ref=receipt.reviewRef;
-        if(typeof ref!=='string'||path.dirname(ref)!==verificationDir||!/^(?:coverage-review-\d+|conflict-review-\d+-\d+)\.json$/.test(path.basename(ref)))
-            throw Error('Invalid coverage adjudication location');
-        const record=await read(ref);
-        const kind=path.basename(ref).startsWith('conflict-review-')?'checker-review':'coverage';
-        const call=state.calls.find((item:any)=>item.dir===record.callRef&&item.role===kind);
-        const raw=record.assessment??record.review;
-        if(!Object.entries(identity).every(([k,v])=>record[k]===v)||!call?.stopConfirmed||call.status!=='GENERATED'||
-            !isDeepStrictEqual(resolveCoverageQuotes(JSON.parse(call.outputMessage),state.acceptanceContract),raw)||!raw?.corrections?.some((c:any)=>
-                ['verificationId','checkId','sourceQuote','reason','failureExcerpt','replacementCheckIds'].every(k=>isDeepStrictEqual(c[k],receipt[k]))))
-            throw Error('Coverage adjudication differs from its reviewer output');
-    }
-    return saved.receipts;
-}
-
-/** The original supervisor rechecks the fixed gate even after activating a repaired inner runtime. */
-export async function validateSupervisedDelivery(state:any) {
-    if(state.status!=='SUCCESS'||!state.delivery||!state.stopConfirmed)throw Error('Supervised delivery is unconfirmed');
-    const source=path.join(state.delivery,'source');
-    const files=await fileManifest(path.join(state.work,'project'));
-    const stored=(await read(path.join(state.root,'candidates',state.candidateId,'manifest.json'))).files;
-    const binding=finalizationBinding(state,{candidateId:state.candidateId,verificationId:state.verificationId},files,stored);
-    if(!binding.accepted||!sameFiles(files,await fileManifest(source)))throw Error('Supervised delivery source binding rejected');
-    const scope=currentScopeAudit(state);
-    // Scope audit is always required; stale scope cannot be waived
-    if(!scope?.accepted)throw Error('Supervised delivery scope audit is missing or stale');
-    const readiness=currentCandidateReadiness(state,files,scope.review.deliverables);
-    // Implementation readiness is always required; cannot be skipped
-    if(!readiness?.accepted)throw Error('Supervised delivery implementation readiness is missing, rejected or stale');
-    const report=await readDeliveryReport(state.delivery);
-    await verifyReviewReceipt(state,report?.coverage);
-    // Verification report MUST exist and have observations
-    if(!report?.verification)throw Error('Supervised delivery verification report is missing');
-    if(!report.verification.observations || report.verification.observations.length === 0)throw Error('Supervised independent delivery gate rejected: missing verification observations');
-    const plan=await read(path.join(state.root,'verifications',state.verificationId,'plan.json'));
-    if(validatePlan(plan,state.acceptanceContract,state.originalRequest)!==state.verification.planDigest)
-        throw Error('Supervised sealed plan changed');
-    const deliveredFiles=await fileManifest(state.delivery);
-    const patchIds=new Set<string>(scope.review.repositoryPatchRequirementIds??[]);
-    validateRepositoryPatchChecks(plan,patchIds);
-    if(patchIds.size&&!state.verification.repositoryPatchSha256)throw Error('Missing verified delivery patch digest');
-    if(state.verification.repositoryPatchSha256&&deliveredFiles['change.patch']?.split(':',1)[0]!==state.verification.repositoryPatchSha256)throw Error('Supervised delivery patch differs from verified candidate patch');
-    const deliveryFailures=deferredDeliveryFailures(readiness.deferredDelivery,deliveredFiles,report.verification.observations,state.candidateId,Boolean(state.repo||scope.review.repositoryPatchRequestQuote));
-    if(deliveryFailures.length)throw Error('Supervised delivery artifacts rejected: '+deliveryFailures.join('; '));
-    const verificationDir=path.join(state.root,'verifications',state.verificationId);
-    await verifyGroupEvidence({dir:verificationDir,plan,report:report.verification,environment:state.planEnvironment,contract:state.acceptanceContract,original:state.originalRequest});
-    const indexRef=state.lastCoverageReview?.inputIndex;
-    let expectedReadReceipt;
-    if(indexRef!==undefined||report.coverage?.readReceipt!==undefined){
-        if(typeof indexRef!=='string'||path.dirname(path.dirname(indexRef))!==verificationDir||
-            !/^review-input-[a-zA-Z0-9]+$/.test(path.basename(path.dirname(indexRef)))||path.basename(indexRef)!=='index.json')
-            throw Error('Invalid coverage input index location');
-        const index=await read(indexRef);
-        if(!index.readReceipt||!Object.entries(coverageIdentity(state.verification)).every(([k,v])=>index[k]===v))
-            throw Error('Coverage input index binding rejected');
-        expectedReadReceipt=index.readReceipt;
-    }
-    const coverageCall=state.calls.findLast((call:any)=>call.role==='coverage');
-    const priorReports=state.history.filter((h:any)=>h.result?.candidateId===state.candidateId&&h.result?.verificationId&&
-        h.result.verificationId!==state.verificationId).map((h:any)=>h.result);
-    if(coverageCall?.alternateOf){
-        const schema=bindCoverageSchema(coverageSchema,state.acceptanceContract,plan);
-        schema.properties.corrections=correctionOutputSchema(coverageSchema.properties.corrections,priorReports,state.acceptanceContract);
-        validateCoverageReply(schema,coverageCall.outputMessage);
-        if(!isDeepStrictEqual(resolveCoverageQuotes(JSON.parse(coverageCall.outputMessage),state.acceptanceContract),report.coverage))
-            throw Error('Recovered coverage differs from the independent reviewer output');
-    }
-    const gate=coverageGate({contract:state.acceptanceContract,original:state.originalRequest,plan,expectedReadReceipt,
-        environment:state.planEnvironment,planRecords:state.planRecords,priorReceipts:await confirmedCorrections(state,verificationDir),
-        review:report.coverage,report:report.verification,files:{...files,...Object.fromEntries(Object.entries(deliveredFiles).map(([k,v])=>['delivery/'+k,v]))},
-        priorReports,ancestors:await priorCoverageContracts(state.root,state.acceptanceContract,priorReports,state.originalRequest),
-        evidenceRoots:[state.delivery,...typeof coverageCall?.work==='string'?[path.join(coverageCall.work,'project')]:[]],
-        knownRawRefs:state.calls.flatMap((c:any)=>['stdout.jsonl','stderr.log','summary.json','intent.json'].map(f=>path.join(c.dir,f)))});
-    // Coverage gate must pass; no exceptions
-    if(!gate.accepted)throw Error('Supervised independent delivery gate rejected: '+gate.rejects.join('; '));
-    if(digest(JSON.stringify(files))!==state.candidateId)throw Error('Supervised candidate digest mismatch');
+    const termination: 'stalled'|'cancelled'|'exited'=stalled?'stalled':input.signal.aborted?'cancelled':'exited';
+    return {termination,stalled,progress,progressRef,roleReviewFailure,error:result?.error??error??(!result?'Worker exited without a final result. Read worker.log.':undefined)};
 }

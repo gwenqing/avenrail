@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {validatePlan} from '../acceptance/acceptance.js';
 import {finalizationBinding} from '../acceptance/coverage.js';
-import {atomic} from './run.js';
+import {atomic} from '../state/atomic.js';
 import {restoreWorkspace,saveCheckpoint} from '../state/checkpoint.js';
 import {copySnapshot,digest,fileManifest,sameFiles} from '../workspace/project.js';
 

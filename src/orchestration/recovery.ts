@@ -1,3 +1,5 @@
+import type {RunDecision} from '../state/run-state.js';
+import type {EvidenceRepair} from '../verification/evidence-repair.js';
 export function readOnlyRetry(input:{role:string;status:string;category?:string;stopConfirmed:boolean;attempt:number;remainingMs:number;aborted:boolean}) {
  if(input.aborted||!input.stopConfirmed||input.role==='executor'||input.attempt>=2||input.remainingMs<1000)return false;
  if(input.role==='verifier'&&input.status==='DEADLINE')return false;
@@ -69,31 +71,56 @@ export class VerificationRetryProgress {
 }
 
 /** A scoped diagnostic can trigger fresh formal verification when it covers the
- * outstanding checks. It authorizes neither a write nor a delivery decision. */
-export function formalVerificationAfterDiagnostic(state:any,diagnostic:any){
+ * outstanding checks or when formal planning failed before producing its first report. */
+export function formalVerificationAfterDiagnostic(state:any,diagnostic:any,repairs:EvidenceRepair[]=[]):RunDecision|undefined {
  const verification=state.verification;
  const contractDigest=state.acceptanceContract?.digest;
- if(!state.stopConfirmed||verification?.status!=='FAIL'||!contractDigest||!state.candidateId||
-    verification.verificationId!==state.verificationId||verification.candidateId!==state.candidateId||
-    verification.contractDigest!==contractDigest||diagnostic?.purpose!=='DIAGNOSTIC'||diagnostic.status!=='PASS'||
+ if(!state.stopConfirmed||!contractDigest||!state.candidateId||
+    diagnostic?.purpose!=='DIAGNOSTIC'||diagnostic.status!=='PASS'||!diagnostic.diagnosticId||!diagnostic.planDigest||
     diagnostic.candidateId!==state.candidateId||diagnostic.contractDigest!==contractDigest||
-    diagnostic.environment!==state.planEnvironment||!Array.isArray(diagnostic.requirementIds))return;
- const record=state.planRecords?.find((item:any)=>item.verificationId===verification.verificationId&&
-    item.candidateId===state.candidateId&&item.contractDigest===contractDigest&&item.planDigest===verification.planDigest);
- if(!record||record.environment!==state.planEnvironment)return;
- const failed=(verification.observations??[]).filter((entry:any)=>entry.required===true&&entry.status!=='PASS');
+    diagnostic.environment!==state.planEnvironment||!Array.isArray(diagnostic.requirementIds)||!diagnostic.requirementIds.length)return;
  const passing=(diagnostic.observations??[]).filter((entry:any)=>entry.required===true&&entry.status==='PASS'&&
     entry.diagnosticId===diagnostic.diagnosticId&&entry.candidateId===state.candidateId&&
     entry.contractDigest===contractDigest&&entry.planDigest===diagnostic.planDigest);
- if(!failed.length||!failed.every((entry:any)=>entry.candidateId===state.candidateId&&
-    entry.verificationId===verification.verificationId&&entry.contractDigest===contractDigest&&entry.planDigest===verification.planDigest&&
-    entry.requirementIds?.length&&entry.requirementIds.every((id:string)=>diagnostic.requirementIds.includes(id)&&
-      passing.some((check:any)=>check.evidenceKind===entry.evidenceKind&&check.requirementIds.includes(id)))))return;
- return {kind:'verify',origin:'runtime-diagnostic-recovery',basedOnRevision:state.revision,
-    reason:'A bound passing diagnostic exercised every requirement affected by the failed formal verification.',
+ if(!diagnostic.requirementIds.every((id:string)=>passing.some((check:any)=>check.requirementIds?.includes(id))))return;
+ for(const repair of repairs){
+    const cmd=passing.find((o:any)=>o.method==='command'&&o.check===repair.consumer&&
+      repair.consumerRequirements.every(id=>o.requirementIds?.includes(id)));
+    if(!cmd||!repair.producers.every(p=>cmd.browserEvidenceInputs?.includes(p.id)&&
+        diagnostic.observations.some((o:any)=>o.check===p.id&&o.method==='browser'&&o.status==='PASS'&&
+          o.planDigest===diagnostic.planDigest&&o.diagnosticId===diagnostic.diagnosticId&&o.candidateId===state.candidateId&&
+          o.contractDigest===contractDigest)))return;
+ }
+ let reason:string;
+ if(verification){
+    if(verification.status!=='FAIL'||verification.verificationId!==state.verificationId||
+       verification.candidateId!==state.candidateId||verification.contractDigest!==contractDigest)return;
+    const record=state.planRecords?.find((item:any)=>item.verificationId===verification.verificationId&&
+       item.candidateId===state.candidateId&&item.contractDigest===contractDigest&&item.planDigest===verification.planDigest);
+    if(!record||record.environment!==state.planEnvironment)return;
+    const failed=(verification.observations??[]).filter((entry:any)=>entry.required===true&&entry.status!=='PASS');
+    if(!failed.length||!failed.every((entry:any)=>entry.candidateId===state.candidateId&&
+       entry.verificationId===verification.verificationId&&entry.contractDigest===contractDigest&&entry.planDigest===verification.planDigest&&
+       entry.requirementIds?.length&&entry.requirementIds.every((id:string)=>diagnostic.requirementIds.includes(id)&&
+         passing.some((check:any)=>check.evidenceKind===entry.evidenceKind&&check.requirementIds.includes(id)))))return;
+    reason='A bound passing diagnostic exercised every requirement affected by the failed formal verification.';
+ }else{
+    const requirements=state.acceptanceContract.requirements;
+    if(diagnostic.unchanged!==true||!Array.isArray(requirements)||diagnostic.requirementIds.length>=requirements.length||
+       !diagnostic.requirementIds.every((id:string)=>requirements.some((r:any)=>r.id===id&&passing.some((o:any)=>
+          o.purpose==='DIAGNOSTIC'&&o.evidenceKind===r.evidenceKind&&o.requirementIds.includes(id)))))return;
+    if(state.verificationId||state.planRecords?.some((r:any)=>r.candidateId===state.candidateId&&
+       r.contractDigest===contractDigest&&r.environment===state.planEnvironment))return;
+    const rejected=state.history?.some(({decision,result}:any)=>decision.kind==='verify'&&!decision.verificationRequirementIds?.length&&
+       result?.candidateId===state.candidateId&&result.contractDigest===contractDigest&&result.environment===state.planEnvironment&&
+       result.status==='ERROR'&&String(result.error).startsWith('Error: CHECKER_PLAN_INVALID:'));
+    if(!rejected)return;
+    reason='Formal planning was rejected before a report existed. A bound diagnostic now supplies an executable starting point.';
+ }
+ return {kind:'verify',origin:'runtime-diagnostic-recovery',basedOnRevision:state.revision,reason,
     request:'Run a fresh full verification for all registered requirements. Inspect the passing diagnostic definitions as planning input and execute the checks anew.',
-    evidenceRefs:[verification.planRef,diagnostic.reportRef].filter(Boolean),
+    evidenceRefs:[verification?.planRef,diagnostic.reportRef].filter(Boolean),
     expectedObservation:'A new formal report covering all registered requirements on the same candidate.',
-    candidateId:state.candidateId,verificationId:state.verificationId,session:'fresh',taskView:null,onSuccess:'return',
-    reuseVerificationId:'',authorization:{diagnosticId:diagnostic.diagnosticId,verificationId:verification.verificationId,contractDigest}};
+    candidateId:state.candidateId,verificationId:state.verificationId??'',session:'fresh',taskView:null,onSuccess:'return',
+    reuseVerificationId:'',authorization:{diagnosticId:diagnostic.diagnosticId,verificationId:state.verificationId??'',contractDigest}};
 }

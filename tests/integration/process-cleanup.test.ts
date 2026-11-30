@@ -70,7 +70,7 @@ m.atomic(directory+'/resources/one.json',{'owner':owner,'status':'STOPPED','stop
 result=m.cleanup_session(directory);print(json.dumps({'status':result['status']}))`;
   const result=runPython(code,[fixture.directory,String(child.pid),String(process.pid)]);
   assert.equal(result.status,0,result.stderr);assert.deepEqual(JSON.parse(result.stdout.trim()),{status:'STOPPED'});
-  await waitGone(child.pid);
+  assert.ok(child.pid);await waitGone(child.pid);
  }finally{
   try{child.kill('SIGKILL');}catch{}
   await fs.rm(fixture.directory,{recursive:true,force:true});
@@ -92,7 +92,7 @@ m.processes=lambda: (_ for _ in ()).throw(AssertionError('stale boot identity tr
 result=m.cleanup_session(directory);print(json.dumps({'status':result['status']}))`;
   const result=runPython(code,[fixture.directory,String(child.pid),String(process.pid)]);
   assert.equal(result.status,0,result.stderr);assert.deepEqual(JSON.parse(result.stdout.trim()),{status:'STOPPED'});
-  process.kill(child.pid,0);
+  assert.ok(child.pid);process.kill(child.pid,0);
  }finally{
   try{child.kill('SIGKILL');}catch{}
   await fs.rm(fixture.directory,{recursive:true,force:true});

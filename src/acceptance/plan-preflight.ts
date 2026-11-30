@@ -1,20 +1,27 @@
-import {browserEvidenceId} from '../verification/browser-evidence.js';
+import {CheckerReviewBindingError} from '../runtime/errors.js';
+import {browserEvidenceId,browserTextInput} from '../verification/browser-evidence.js';
 import {validateBrowserSteps} from '../verification/browser-step-preflight.js';
 /** Static checks only. Never execute a request or infer product correctness. */
-export type PlanIssue = {check:string;step:number;code:string;severity:'error'|'review';message:string;fixture?:{entry:string;selector:string}};
+export type PlanIssue = {check:string;step:number;code:string;severity:'error'|'review';message:string;requirementIds?:string[];fixture?:{entry:string;selector:string}};
 export function planPreflight(plan:any):PlanIssue[] {
  const issues:PlanIssue[]=[];
- const producers=new Set<string>();
+ const producers=new Map<string,Set<string>>();
  for(const c of plan.checks??[]){
   if(c.method==='command'&&Array.isArray(c.argv)){
    for(const [index,arg] of c.argv.entries()){
     const id=typeof arg==='string'?browserEvidenceId(arg):undefined;
+    if(typeof arg==='string'&&arg.startsWith('{browserText:')){
+     const input=browserTextInput(arg);
+     if(!input||!producers.get(input.producer)?.has(input.name))
+      issues.push({check:c.id,step:0,code:'INVALID_BROWSER_EVIDENCE',severity:'error',message:'Named browser text argument '+arg+
+       ' must reference an earlier captureText. Available names: '+JSON.stringify(input?[...(producers.get(input.producer)??[])]:[])});
+    }
     if(id!==undefined&&(index===0||!producers.has(id)||!c.dependsOn?.includes(id)))
      issues.push({check:c.id,step:0,code:'INVALID_BROWSER_EVIDENCE',severity:'error',message:'Use {browserEvidence:ID} as a separate argument and depend on an earlier browser check: '+id});
    }
   }
   if(c.method==='browser'){
-   producers.add(c.id);
+   producers.set(c.id,new Set((c.steps??[]).filter((s:any)=>s?.action==='captureText').map((s:any)=>s.value)));
    const steps=c.steps??[];
    validateBrowserSteps(steps,(step,message)=>{
     const rejected=steps[step-1];
@@ -116,10 +123,18 @@ export function browserRetryWarnings(plan:any,failures:PriorFailure[]):PlanIssue
 export async function reviewPlanWarnings(plan:any,original:string,review:(prompt:string,schema:object)=>Promise<string>,failures:PriorFailure[]=[]){
  const warnings=[...planPreflight(plan).filter(i=>i.severity==='review'),...browserRetryWarnings(plan,failures)];
  if(!warnings.length)return;
- const result=JSON.parse(await review(`Review these suspicious generated assertions for internal contradictions against the original request. This is checker review, not product verification. For a repeated browser failure compare the earlier trace and proposed preconditions. Accept a justified retry if new inputs, timing, or observations address the failure. Flag an unchanged failed route without a new discriminating observation. Check that each expected state follows from the original scope, and that a pixel delta uses a baseline which isolates the action claimed. Retain original business assertions. Cross-session CSRF references may intentionally test rejection (including a documented 400), or the product may use a shared token. Reject only when identity/credential mismatch prevents the stated business assertion from executing. An HTTP 401/403 error may legitimately have a custom JSON envelope: do not reject it merely for custom field names. Reject assertions demanding protected business data from a denied request unless the original contract explicitly requires that payload. Preserve every necessary business assertion; report only demonstrable contradictions, with an exact sourceQuote and check/step reference. Return issues=[] if valid. Do not execute checks or modify files. Original:\n${original}\nWarnings:\n${JSON.stringify(warnings)}\nPlan:\n${JSON.stringify(plan)}`,planReviewSchema));
- if(!Array.isArray(result?.issues))throw Error('Malformed checker consistency review');
- for(const issue of result.issues){
-  if(!warnings.some(w=>w.check===issue.check&&w.step===issue.step)||typeof issue.reason!=='string'||!issue.reason.trim()||typeof issue.sourceQuote!=='string'||!issue.sourceQuote.trim()||!original.includes(issue.sourceQuote))throw Error('Unbound checker consistency review');
+ const prompt=`Review these suspicious generated assertions for internal contradictions against the original request. This is checker review, not product verification. For a repeated browser failure compare the earlier trace and proposed preconditions. Accept a justified retry if new inputs, timing, or observations address the failure. Flag an unchanged failed route without a new discriminating observation. Check that each expected state follows from the original scope, and that a pixel delta uses a baseline which isolates the action claimed. Retain original business assertions. Cross-session CSRF references may intentionally test rejection (including a documented 400), or the product may use a shared token. Reject only when identity/credential mismatch prevents the stated business assertion from executing. An HTTP 401/403 error may legitimately have a custom JSON envelope: do not reject it merely for custom field names. Reject assertions demanding protected business data from a denied request unless the original contract explicitly requires that payload. Preserve every necessary business assertion; report only demonstrable contradictions, with an exact sourceQuote and check/step reference. Return issues=[] if valid. Do not execute checks or modify files. Original:\n${original}\nWarnings:\n${JSON.stringify(warnings)}\nPlan:\n${JSON.stringify(plan)}`;
+ let feedback='';
+ for(let attempt=0;attempt<2;attempt++){
+  const raw=await review(prompt+feedback,planReviewSchema);
+  let issues;
+  try{issues=JSON.parse(raw)?.issues;}catch{/* Ask the reviewer to repair its own response. */}
+  if(Array.isArray(issues)&&issues.every(issue=>issue&&warnings.some(w=>w.check===issue.check&&w.step===issue.step)&&
+   typeof issue.reason==='string'&&issue.reason.trim()&&typeof issue.sourceQuote==='string'&&issue.sourceQuote.trim()&&original.includes(issue.sourceQuote))){
+   if(issues.length)throw Error('CHECKER_PLAN_INVALID: '+JSON.stringify(issues));
+   return;
+  }
+  feedback='\nUnbound checker consistency review. Correct only your review of this same plan. Select an exact (check, step) from Warnings and a contiguous quote from Original. Last response: '+raw.slice(0,2000);
  }
- if(result.issues.length)throw Error('CHECKER_PLAN_INVALID: '+JSON.stringify(result.issues));
+ throw new CheckerReviewBindingError('Unbound checker consistency review after correction; retain the draft for review.');
 }

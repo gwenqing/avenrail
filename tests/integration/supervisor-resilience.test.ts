@@ -1,8 +1,10 @@
+import {stageTestRuntime} from '../fixtures/test-runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
+import {pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 import {SupervisorProgress} from '../../src/orchestration/supervisor-progress.js';
 import {watchSupervisorCall} from '../../src/orchestration/supervisor-watchdog.js';
@@ -35,9 +37,10 @@ async function nativeFixture(t:any,mode:string,write=false,deadlineMs?:number,ca
  t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const cli=path.join(root,'native-fixture');
  await fs.copyFile(path.join(canonicalRuntime,'tests/fixtures/supervisor-native-stall.mjs'),cli);await fs.chmod(cli,0o700);
+ const host=await stageTestRuntime(path.join(root,'host'));
  const script=path.join(root,'driver.mjs');
  await fs.writeFile(script,`
-import {supervisorAgent} from ${JSON.stringify(new URL('../../src/orchestration/supervisor-runtime.ts',import.meta.url).href)};
+import {supervisorAgent} from ${JSON.stringify(pathToFileURL(path.join(host,'src/orchestration/supervisor-runtime.ts')).href)};
 const abort=new AbortController();
 const timer=${cancel?'setTimeout(()=>abort.abort(),800)':'undefined'};
 try{
@@ -79,12 +82,13 @@ test('native auth failure is preserved without a transport retry',{timeout:15000
 test('an exhausted TLS reconnect reports a stopped network failure long before the role deadline',{timeout:50000},async t=>{
  const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-native-tls-'));
  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const host=await stageTestRuntime(path.join(root,'host'));
  const cli=path.join(root,'native-fixture'),dir=path.join(root,'call'),driver=path.join(root,'driver.mjs');
  await fs.copyFile(path.join(canonicalRuntime,'tests/fixtures/supervisor-native-stall.mjs'),cli);
  await fs.chmod(cli,0o700);
  await fs.writeFile(driver,`
-import {getBackend} from ${JSON.stringify(new URL('../../src/backends/backend.ts',import.meta.url).href)};
-import {roleRecoveryIssue} from ${JSON.stringify(new URL('../../src/orchestration/supervisor-live.ts',import.meta.url).href)};
+import {getBackend} from ${JSON.stringify(pathToFileURL(path.join(host,'src/backends/backend.ts')).href)};
+import {roleRecoveryIssue} from ${JSON.stringify(pathToFileURL(path.join(host,'src/orchestration/supervisor-live.ts')).href)};
 const started=Date.now();
 const cancellation=new AbortController();
 const fallback=setTimeout(()=>cancellation.abort(),46000);
@@ -147,8 +151,9 @@ test('complete supervision loop bounds unchanged failures and never signs them s
  await fs.symlink(await fs.realpath(path.join(canonicalRuntime,'node_modules')),path.join(runtime,'node_modules'),'dir');
  await fs.mkdir(path.join(runtime,'src/orchestration'),{recursive:true});await fs.writeFile(path.join(runtime,'src/orchestration/supervisor-worker.ts'),`import fs from 'node:fs';import path from 'node:path';fs.writeFileSync(path.join(process.argv[2],'result.json'),JSON.stringify({error:'unchanged fixture failure'}));`);
  const cli=path.join(root,'native-fixture');await fs.copyFile(path.join(canonicalRuntime,'tests/fixtures/supervisor-native-stall.mjs'),cli);await fs.chmod(cli,0o700);
+ const host=await stageTestRuntime(path.join(root,'host'));
  const driver=path.join(root,'driver.mjs');await fs.writeFile(driver,`
-import {runSupervised} from ${JSON.stringify(new URL('../../src/orchestration/supervisor.ts',import.meta.url).href)};
+import {runSupervised} from ${JSON.stringify(pathToFileURL(path.join(host,'src/orchestration/supervisor.ts')).href)};
 const result=await runSupervised({prompt:'Read-only fixture',maxSeconds:60,unlimited:true,model:'fixture',dataDir:${JSON.stringify(path.join(root,'data'))}},{runtimeRoot:${JSON.stringify(runtime)},pollMs:20});
 console.log(JSON.stringify({status:result.status,phase:result.supervision.phase,attempts:result.supervision.attempts,error:result.supervision.error}));
 `);

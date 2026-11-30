@@ -37,10 +37,11 @@ test('observe has its own strict action and accepts one or every registered ID w
     assert.equal(choose({...input,candidateId:''}),undefined);
     assert.equal(choose({...input,registeredIds:[]}),undefined);
     const parse=(a:object)=>validateDecision(JSON.parse(unwrapDecisionOutput(JSON.stringify({...meta,action:a}))),5,true,undefined,registered,undefined,'c');
-    const d=parse(action);
+    const d=parse(action);assert.equal(d.kind,'observe');
     assert.deepEqual(d.observation,page);assert.deepEqual(d.verificationRequirementIds,registered);
     assert.equal(scheduleFollowUp({status:'RUNNING',stopConfirmed:true,deadline:null,candidateId:'c',acceptanceContract:{digest:'k'},revision:6,verificationId:''},d,{purpose:'OBSERVATION'},5),null);
-    assert.deepEqual(parse({...action,observation:{kind:'file',path:'manual.txt'},verificationRequirementIds:['document']}).verificationRequirementIds,['document']);
+    const file=parse({...action,observation:{kind:'file',path:'manual.txt'},verificationRequirementIds:['document']});
+    assert.equal(file.kind,'observe');assert.deepEqual(file.verificationRequirementIds,['document']);
     for(const invalid of [{candidateId:'older'},{verificationId:'formal'},{verificationRequirementIds:[]},
         {verificationRequirementIds:['unknown']},{verificationRequirementIds:['open','open']},{onSuccess:'finalize'},
         {reuseVerificationId:'old'},{observation:{kind:'command',path:'manual.txt'}},{observation:{kind:'file',path:'../other'}}])
@@ -72,7 +73,7 @@ test('an authorized observe consumes the original Supervisor receipt across a he
     assert.ok(decision);
     assert.equal(decision.origin,'supervisor-authorized-observation');
     assert.deepEqual(decision.observation,page);assert.deepEqual(decision.verificationRequirementIds,registered);
-    assert.equal(decision.authorization.supervisorRef,receipt.ref);assert.equal(decision.verificationId,'');
+    assert.equal(decision.authorization?.supervisorRef,receipt.ref);assert.equal(decision.verificationId,'');
     const handoff=liveHandoff('/unused');
     assert.equal(await handoff({...s,pendingDecision:decision},'action:observe',undefined,new AbortController().signal,Infinity,async()=>{}),'');
     await assert.rejects(handoff({...s,pendingDecision:{...decision,authorization:{supervisorRef:'different'}}},'action:observe',undefined,new AbortController().signal,Infinity,async()=>{}),/Stale/);

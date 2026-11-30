@@ -34,13 +34,23 @@ export function applyRoleSeconds(state:any,next:RoleSeconds,resuming:boolean){
  }
  state.limits.roleSeconds={...next};
 }
-export function describeRoleFailure(input:{role:string;status:string;limitSeconds:number|null;callDeadline:number;totalDeadline:number;nativeFailure?:any;nativeError?:unknown;rawRef:string}) {
+export function nativeFailureDetails(value:unknown) {
+ if(!value||typeof value!=='object')return;
+ return {
+  category:'category' in value && typeof value.category==='string'?value.category:undefined,
+  code:'code' in value && typeof value.code==='string'?value.code:undefined,
+  schemaPath:'schemaPath' in value && typeof value.schemaPath==='string'?value.schemaPath:undefined,
+  necessaryCondition:'necessaryCondition' in value && typeof value.necessaryCondition==='string'?value.necessaryCondition:undefined,
+ };
+}
+export function describeRoleFailure(input:{role:string;status:string;limitSeconds:number|null;callDeadline:number;totalDeadline:number;nativeFailure?:unknown;nativeError?:unknown;rawRef:string}) {
  const {role,status,limitSeconds,callDeadline,totalDeadline,rawRef}=input;
  const name=role.startsWith('controller')?'controller':role==='executor'?'executor':'verifier';
- const category=status==='DEADLINE'?(callDeadline<totalDeadline?'ROLE_TIMEOUT':'TASK_DEADLINE'):status==='CANCELLED'?'CANCELLED':input.nativeFailure?.category??status;
+ const details=nativeFailureDetails(input.nativeFailure);
+ const category=status==='DEADLINE'?(callDeadline<totalDeadline?'ROLE_TIMEOUT':'TASK_DEADLINE'):status==='CANCELLED'?'CANCELLED':details?.category??status;
  const necessaryCondition=category==='ROLE_TIMEOUT'
   ?'The '+role+' call exceeded its '+limitSeconds+'s allowance. Increase --'+name+'-seconds or resolve native service latency; --max-seconds changes only the total task budget.'
   :category==='TASK_DEADLINE'?'Original total task deadline reached; resume does not extend it.'
-  :input.nativeFailure?.necessaryCondition??String(input.nativeError??'Native call did not complete; inspect the preserved evidence.');
+  :details?.necessaryCondition??String(input.nativeError??'Native call did not complete; inspect the preserved evidence.');
  return {role,status,category,limitSeconds,callDeadline:Number.isFinite(callDeadline)?callDeadline:null,totalDeadline:Number.isFinite(totalDeadline)?totalDeadline:null,necessaryCondition,rawRef,nativeFailure:input.nativeFailure??null};
 }

@@ -18,7 +18,7 @@ test('both native role bindings use ACP while preserving their own continuation,
         }));
         const result=await adapter.execute(request);
         assert.equal(result.status,'GENERATED',result.error);assert.equal(result.outputMessage,'{"ok":true}');
-        assert.equal(result.threadId,'native-next');assert.equal(result.usage.input_tokens,7);
+        assert.equal(result.threadId,'native-next');assert.ok(result.usage && typeof result.usage==='object' && 'input_tokens' in result.usage);assert.equal(result.usage.input_tokens,7);
         const receipt=JSON.parse(await fs.readFile(path.join(dir,'acp.json'),'utf8'));
         assert.equal(receipt.protocolVersion,1);assert.equal(receipt.stopReason,'end_turn');
         assert.notEqual(receipt.sessionId,result.threadId);assert.equal(receipt.backend,backend);

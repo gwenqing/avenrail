@@ -1,6 +1,9 @@
+import {stageTestRuntime} from '../fixtures/test-runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn,spawnSync} from 'node:child_process';
+import {fileManifest,digest} from '../../src/workspace/project.js';
+import {recordBuild} from '../../src/workspace/build-identity.js';
 import {createHash} from 'node:crypto';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
@@ -19,6 +22,7 @@ async function isolatedCli(t: import('node:test').TestContext) {
   await fs.mkdir(parent, {recursive: true});
   const root = await fs.mkdtemp(path.join(parent, 'cli-interface-'));
   t.after(() => fs.rm(root, {recursive: true, force: true}));
+  const runtime=await stageTestRuntime(path.join(root,'runtime'));
   const temp = path.join(root, 'temp');
   const data = path.join(root, 'state');
   const backend = path.join(root, 'disabled-backend');
@@ -26,13 +30,63 @@ async function isolatedCli(t: import('node:test').TestContext) {
   await fs.writeFile(backend, '#!/bin/sh\nexit 7\n', {mode: 0o700});
   const run = (...args: string[]) => spawnSync(process.execPath, [
     '--import', path.join(productRoot, 'node_modules/tsx/dist/loader.mjs'),
-    path.join(productRoot, 'src/cli/cli.ts'), ...args, '--data-dir', 'state',
+    path.join(runtime, 'src/cli/cli.ts'), ...args, '--data-dir', 'state',
   ], {
     cwd: root, env: {PATH: process.env.PATH, TMPDIR: temp, AVENRAIL_CODEX_PATH: backend},
     encoding: 'utf8', timeout: 15000,
   });
-  return {root, data, run};
+  return {root, runtime, data, run};
 }
+
+test('direct resume uses the approved runtime entry and refuses changed files on retry',async t=>{
+  const {data,run}=await isolatedCli(t);
+  const id='next-2026-01-01T00-00-00-000Z',supervisorId='12345678-1234-1234-1234-123456789012';
+  const root=path.join(data,'runs',id),control=path.join(data,'supervisors',supervisorId);
+  const attempt=path.join(control,'attempts','1','runtime-repair-1'),runtime=path.join(attempt,'runtime');
+  const approval=path.join(attempt,'approval.json');
+  const source=path.join(runtime,'src/orchestration/next.ts'),compiled=path.join(runtime,'lib/orchestration/next.js');
+  for(const dir of [root,path.dirname(source),path.dirname(compiled)])await fs.mkdir(dir,{recursive:true});
+  const entry=(kind:string)=>"export async function runNext(input){return {id:input.resumeId,status:'STOPPED',runtime:"+JSON.stringify(kind)+",version:input.expectedProductVersion};}";
+  await fs.writeFile(path.join(runtime,'package.json'),'{"type":"module"}');
+  await fs.writeFile(source,entry('legacy-source'));
+  await fs.writeFile(path.join(root,'supervision.json'),JSON.stringify({id:supervisorId,enabled:true,repairs:1}));
+  await fs.writeFile(path.join(control,'supervisor.json'),JSON.stringify({id:supervisorId,runId:id,runtime,repairs:[{approval}]}));
+  const approve=async()=>fs.writeFile(approval,JSON.stringify({runtime,manifest:await fileManifest(runtime)}));
+  const resume=()=>run('resume',id,'--no-supervisor','--full-result');
+  await approve();
+  const legacy=resume();assert.equal(legacy.status,3,legacy.stderr);
+  const version=digest(JSON.stringify(await fileManifest(path.join(runtime,'src'))));
+  assert.equal(JSON.parse(legacy.stdout).runtime,'legacy-source');assert.equal(JSON.parse(legacy.stdout).version,version);
+  await fs.writeFile(compiled,entry('compiled'));await recordBuild(runtime,version,'TSFILE: '+compiled);
+  await approve();
+  const built=resume();assert.equal(built.status,3,built.stderr);assert.equal(JSON.parse(built.stdout).runtime,'compiled');
+  await fs.appendFile(source,'\n');const changed=resume();
+  assert.equal(changed.status,4);assert.match(changed.stderr,/Approved supervisor runtime changed/);
+});
+
+test('the compiled CLI launches the compiled worker from the same build',async t=>{
+  const {root,runtime,data}=await isolatedCli(t);
+  await fs.copyFile(path.join(productRoot,'tsconfig.json'),path.join(runtime,'tsconfig.json'));
+  const worker=path.join(runtime,'src/orchestration/supervisor-worker.ts');
+  await fs.writeFile(worker,`
+    import {promises as fs} from 'node:fs';import path from 'node:path';
+    const dir=process.argv[2],input=JSON.parse(await fs.readFile(path.join(dir,'request.json'),'utf8'));
+    const id=input.runId,root=path.join(input.dataDir,'runs',id),status='BUDGET_EXHAUSTED';
+    await fs.writeFile(path.join(root,'run.json'),JSON.stringify({root,id,status,originalRequest:input.prompt,history:[],calls:[],
+      worker:import.meta.url,version:input.expectedProductVersion,stopConfirmed:true}));
+    await fs.writeFile(path.join(dir,'result.json'),JSON.stringify({id,status,stopConfirmed:true}));
+  `);
+  const version=digest(JSON.stringify(await fileManifest(path.join(runtime,'src'))));
+  const build=spawnSync(process.execPath,[path.join(runtime,'node_modules/typescript/bin/tsc'),'--listEmittedFiles'],
+    {cwd:runtime,encoding:'utf8',timeout:30000});
+  assert.equal(build.status,0,build.stdout+build.stderr);await recordBuild(runtime,version,build.stdout);
+  const result=spawnSync(process.execPath,[path.join(runtime,'lib/cli/cli.js'),'run','--prompt','worker identity',
+    '--data-dir',data,'--full-result'],{cwd:root,encoding:'utf8',timeout:20000});
+  assert.equal(result.status,3,result.stderr);
+  const state=JSON.parse(result.stdout);assert.equal(state.status,'BUDGET_EXHAUSTED',state.error);
+  assert.equal(fileURLToPath(state.worker),path.join(runtime,'lib/orchestration/supervisor-worker.js'));
+  assert.equal(state.version,version);
+});
 
 test('resume retries initialization from a fresh copy and preserves the partial workspace', async t => {
   const {root, run} = await isolatedCli(t);
@@ -81,9 +135,9 @@ test('legacy run and inspect use the same explicit data directory', async t => {
 });
 
 test('cancelling the supervised CLI returns one bounded JSON record with durable evidence',{timeout:20000},async t=>{
-  const {root,data}=await isolatedCli(t);
+  const {root,runtime,data}=await isolatedCli(t);
   const child=spawn(process.execPath,['--import',path.join(productRoot,'node_modules/tsx/dist/loader.mjs'),
-    path.join(productRoot,'src/cli/cli.ts'),'run','--prompt','Cancellation fixture','--unlimited','--data-dir',data],
+    path.join(runtime,'src/cli/cli.ts'),'run','--prompt','Cancellation fixture','--unlimited','--data-dir',data],
     {cwd:root,env:{PATH:process.env.PATH,TMPDIR:path.join(root,'temp'),AVENRAIL_CODEX_PATH:path.join(root,'disabled-backend')}});
   let stdout='',stderr='',cancelled=false;
   child.stdout.on('data',bytes=>stdout+=bytes);
@@ -112,6 +166,8 @@ test('full result is explicit and large failures remain bounded across host and 
     const data=path.dirname(path.dirname(state.root)),message='failure'.repeat(100000);
     const record={...state,status,error:message,history:[message],supervision:{events:[message],phase:'stopped'}};
     const summary=taskResultSummary(record,data);
+    assert.equal(taskResultSummary({...record,evidence:{failure:'current-exit'},lastRoleFailure:{rawRef:'previous-role'},
+      supervision:{...record.supervision,roleReviewFailure:{ref:'previous-review'}}},data).evidence?.failure,'current-exit');
     assert.deepEqual(taskResultSummary(summary,data),summary);
     assert.ok(Buffer.byteLength(JSON.stringify(summary))<2048);
     assert.equal(summary.evidence?.run,path.join(state.root,'run.json'));

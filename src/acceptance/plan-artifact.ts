@@ -1,6 +1,8 @@
 import {constants,promises as fs} from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+export type FragmentReceipt = {candidateId:string;scope?:string;requirementIds:string[];digest:string;path:string;status:'UNACCEPTED_FRAGMENTS'|'UNACCEPTED_DRAFT';checks?:number;sources?:number;meaning?:string};
+
 const maxBytes=2*1024*1024;
 const itemName=/^item-[\w.-]+\.json$/u;
 const priorItemName=/^prior-check-[a-f0-9]{64}\.json$/u;
@@ -50,11 +52,15 @@ async function expandArguments(check:any,read:Reader){
  return used;
 }
 
+function parseArtifact(raw:string,name:string){
+ try{return JSON.parse(raw);}catch(error){throw new SyntaxError(name+': '+String(error));}
+}
+
 async function readItem(name:string,read:Reader){
  const raw=await read(name);
  if(priorItemName.test(name)&&name!=='prior-check-'+createHash('sha256').update(raw).digest('hex')+'.json')
   throw Error('Prior diagnostic check changed. Save a reviewed revision as a new item-*.json.');
- const check=JSON.parse(raw);
+ const check=parseArtifact(raw,name);
  if(!check||typeof check!=='object'||Array.isArray(check)||Object.hasOwn(check,'checkFile')||
     typeof check.id!=='string'||!check.id.trim()||!methods.has(check.method))
   throw Error('Expected a single verifier check in '+name);
@@ -69,7 +75,7 @@ async function readItem(name:string,read:Reader){
 export async function readPlanArtifact(scratch:string,confirmation:any){
  if(confirmation?.planFile!=='plan.json')throw Error('Verifier must confirm fixed plan.json');
  if(!(await fs.lstat(scratch)).isDirectory())throw Error('Invalid verifier scratch directory');
- const raw=await readBoundedArtifact(scratch,'plan.json',maxBytes),plan=JSON.parse(raw);
+ const raw=await readBoundedArtifact(scratch,'plan.json',maxBytes),plan=parseArtifact(raw,'plan.json');
  if(!plan||typeof plan.coverage!=='string'||!Array.isArray(plan.checks))throw Error('Invalid verifier plan structure');
  const read=boundedReader(scratch,maxBytes),seen=new Set<string>();
  let expanded=false;

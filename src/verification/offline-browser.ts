@@ -5,7 +5,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import path from 'node:path';
 import {promises as fs} from 'node:fs';
 import {copySnapshot} from '../workspace/project.js';
-import {atomic} from '../orchestration/run.js';
+import {atomic} from '../state/atomic.js';
 import {reserveOfflineContainer} from '../runtime/process-scope.js';
 import {candidateFile} from './browser-actions.js';
 import type {RunnerContext} from '../runtime/command-runner.js';

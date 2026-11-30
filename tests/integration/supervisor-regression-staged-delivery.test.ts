@@ -3,6 +3,26 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+test('coverage reads actual staged attachments and publication rejects a changed attachment', () => {
+    const fixture = fileURLToPath(new URL('../fixtures/acceptance-loop.mjs', import.meta.url));
+    const run = spawnSync(process.execPath, ['--experimental-vm-modules', fixture, '--review-attachments'], {
+        encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024,
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const results = JSON.parse(run.stdout);
+    const valid = results['routing-success'];
+    assert.equal(valid.status, 'SUCCESS', valid.error);
+    assert.equal(valid.reviewedAttachments, valid.verificationId);
+    assert.equal(valid.artifactExists, true);
+
+    const changed = results['routing-attachment-tampered'];
+    assert.ok(changed.reviewedAttachments);
+    assert.notEqual(changed.status, 'SUCCESS');
+    assert.equal(changed.artifactExists, false);
+    const finalization = changed.history.find((entry: any) => entry.decision.kind === 'finalize');
+    assert.ok(finalization.result.rejected.includes('Prepared acceptance attachments changed during final coverage review'));
+});
+
 test('deferred CLI artifacts allow real verification and require a valid patch before publication', () => {
     const fixture = fileURLToPath(new URL('../fixtures/acceptance-loop.mjs', import.meta.url));
     const run = spawnSync(process.execPath, ['--experimental-vm-modules', fixture, '--staged-delivery'], {

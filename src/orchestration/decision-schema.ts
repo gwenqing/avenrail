@@ -8,11 +8,15 @@ Object.assign(decisionSchema.properties,{onSuccess:followUpSchema,reuseVerificat
 
 const actionKeys=['kind','request','candidateId','verificationId','onSuccess','reuseVerificationId'];
 const commonKeys=['basedOnRevision','reason','evidenceRefs','expectedObservation','session','taskView'];
-export function decisionOutputSchema(binding:{original:string;revision:number;candidateId:string;verificationId:string;canFinalize:boolean;coverageNextAction?:'finalize'|'verify';canInspect?:boolean;inspectPaths?:string[];executorChoices?:string[];previousQuotes:string[];reusableIds:string[];registeredIds?:string[];directedIds?:string[]}) {
+export function decisionOutputSchema(binding:{original:string;revision:number;candidateId:string;verificationId:string;canFinalize:boolean;coverageNextAction?:'finalize'|'verify';canInspect?:boolean;inspectPaths?:string[];bindingChoices?:string[];executorChoices?:string[];previousQuotes:string[];reusableIds:string[];registeredIds?:string[];directedIds?:string[]}) {
  const root=bindDecisionSchema(decisionSchema,binding.original,binding.previousQuotes);
  const properties=Object.fromEntries(actionKeys.map(key=>[key,root.properties[key]]));
  for(const key of actionKeys)delete root.properties[key];
  root.required=root.required.filter((key:string)=>!actionKeys.includes(key));
+ if(binding.bindingChoices?.length){
+  root.properties.nextBinding={type:'string',enum:['',...binding.bindingChoices]};
+  root.required.push('nextBinding');
+ }
  root.required.push('action');root.properties.basedOnRevision={type:'integer',enum:[binding.revision]};
  const variants:any[]=[];
  const add=(kind:string,onSuccess:string[],reuseIds:string[],scope?:string[])=>{
@@ -25,6 +29,7 @@ export function decisionOutputSchema(binding:{original:string;revision:number;ca
    props.verificationRequirementIds={type:'array',minItems:1,maxItems:binding.registeredIds!.length,items:{type:'string',enum:binding.registeredIds}};
    props.observation=candidateObservationSpecSchema;
   }else if(scope){
+   props.diagnosticGap={type:'string',description:'Empty for a new diagnostic. For an already observed scope identify the missing assertion or conflicting observation and cite the passing report in evidenceRefs.'};
    props.verificationRequirementIds={type:'array',items:{type:'string',enum:scope},
     minItems:binding.directedIds?.length??1,maxItems:binding.directedIds?.length??(scope.length-1)};
   }
@@ -34,7 +39,7 @@ export function decisionOutputSchema(binding:{original:string;revision:number;ca
    props.verificationId={type:'string',enum:[binding.verificationId]};
   }
   if(kind==='delegate'&&binding.executorChoices?.length){
-   props.nextExecutor={type:'string',enum:['',...binding.executorChoices]};
+   props.nextExecutor={type:'string',enum:['',...new Set(binding.executorChoices)]};
   }
   variants.push({type:'object',additionalProperties:false,required:Object.keys(props),properties:props});
  };
@@ -58,7 +63,9 @@ export function unwrapDecisionOutput(raw:string):string {
  let parsed:any;try{parsed=JSON.parse(raw);}catch{return raw;}
  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||!parsed.action||typeof parsed.action!=='object'||Array.isArray(parsed.action))return raw;
  return JSON.stringify(Object.fromEntries([
+  ...('nextBinding' in parsed?[['nextBinding',parsed.nextBinding]]:[]),
   ...commonKeys.map(key=>[key,parsed[key]]),
+  ...('diagnosticGap' in parsed.action?[['diagnosticGap',parsed.action.diagnosticGap]]:[]),
   ...('observation' in parsed.action?[['observation',parsed.action.observation]]:[]),
   ...('verificationRequirementIds' in parsed.action?[['verificationRequirementIds',parsed.action.verificationRequirementIds]]:[]),
   ...('nextExecutor' in parsed.action?[['nextExecutor',parsed.action.nextExecutor]]:[]),

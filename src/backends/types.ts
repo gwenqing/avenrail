@@ -1,3 +1,4 @@
+import type {FragmentReceipt} from '../acceptance/plan-artifact.js';
 /** Agent protocol and tool isolation are separate boundaries. A GENERATED call is not task SUCCESS. */
 export type BackendId = 'codex'|'claude'|'opencode'|'codebuddy';
 export type NativeRequest = {
@@ -6,9 +7,13 @@ export type NativeRequest = {
   maxBudgetUsd?:number;authStore?:'ephemeral';sandbox?:'read-only'|'workspace-write';schema?:string;
   taskEnvironment?:Record<string,string>;
   dependencyNetwork?:boolean;
+  writeRoots?:string[];readOnlyRoots?:string[];denyRoots?:string[];
   scoped?:boolean;loopback?:boolean;readRoots?:string[];scratch?:string;
 };
 export type NativeResult = {
+  planCandidateId?:string; planDraft?:FragmentReceipt; planFragments?:FragmentReceipt;
+  browserHandoff?:{reason:string;origin:string;nativeStatus:string;rawRef:string};
+
   status:string;stopConfirmed:boolean;work:string;threadId?:string;outputMessage?:string;
   backend?:BackendId;usage?:unknown;failure?:unknown;[key:string]:any;
 };

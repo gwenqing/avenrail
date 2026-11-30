@@ -1,14 +1,15 @@
+import {stageTestRuntime,stageAcceptanceLoop} from '../fixtures/test-runtime.js';
 import assert from 'node:assert/strict';
 import {test,type TestContext} from 'node:test';
 import {promises as fs} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {archivedVerificationRuntime,canonicalRuntime,diagnoseStoppedWorker} from '../../src/orchestration/supervisor-runtime.js';
 import {planEnvironment} from '../../src/acceptance/plan-reuse.js';
 import {digest,fileManifest} from '../../src/workspace/project.js';
-import {runSupervised} from '../../src/orchestration/supervisor.js';
+
 import {canRetainCoverageVerification} from '../../src/orchestration/crash-recovery.js';
 
 async function testDirectory(t:TestContext,prefix:string){
@@ -19,8 +20,16 @@ async function testDirectory(t:TestContext,prefix:string){
     return directory;
 }
 
+async function stagedSupervisor(base:string) {
+    const host=await stageTestRuntime(path.join(base,'host'));
+    const entry=pathToFileURL(path.join(host,'src/orchestration/supervisor.ts'));
+    const {runSupervised}:typeof import('../../src/orchestration/supervisor.js')=await import(entry.href);
+    return runSupervised;
+}
+
 test('repeated rejected runtime repair stops across resume until new evidence arrives',{timeout:25000},async t=>{
     const base=await testDirectory(t,'repeated-repair-'),data=path.join(base,'data'),runtime=path.join(base,'runtime');
+    const runSupervised=await stagedSupervisor(base);
     for(const dir of ['src/orchestration','tests','scripts'])await fs.mkdir(path.join(runtime,dir),{recursive:true});
     for(const file of ['package-lock.json','tsconfig.json'])await fs.writeFile(path.join(runtime,file),'{}');
     await fs.writeFile(path.join(runtime,'package.json'),'{"type":"module"}');
@@ -82,6 +91,7 @@ test('a twice rejected diagnosis only resumes from the actual host evidence',asy
 
 test('the host stops restarting a repeatedly crashed supervisor without new task facts',{timeout:16000},async t=>{
     const base=await testDirectory(t,'repeated-session-exit-'),data=path.join(base,'data'),runtime=path.join(base,'runtime');
+    const runSupervised=await stagedSupervisor(base);
     await fs.mkdir(path.join(runtime,'src/orchestration'),{recursive:true});
     await fs.symlink(path.join(canonicalRuntime,'node_modules'),path.join(runtime,'node_modules'));
     await fs.writeFile(path.join(runtime,'src/orchestration/supervisor-worker.ts'),'setInterval(()=>{},1000);');
@@ -111,11 +121,10 @@ test('the host stops restarting a repeatedly crashed supervisor without new task
 
 test('host replaces a killed Supervisor after a real worker checkpoint and completes the same verification', {timeout:60000},async t=>{
     const base=await testDirectory(t,'supervisor-restart-');
+    const runSupervised=await stagedSupervisor(base);
     const runtime=path.join(base,'runtime'),data=path.join(base,'records');
     const worker=path.join(runtime,'src','orchestration');
-    await fs.mkdir(worker,{recursive:true});await fs.writeFile(path.join(runtime,'package.json'),'{"type":"module"}');
-    await fs.symlink(path.join(canonicalRuntime,'node_modules'),path.join(runtime,'node_modules'));
-    const fixture=fileURLToPath(new URL('../fixtures/acceptance-loop.mjs',import.meta.url));
+    const fixture=await stageAcceptanceLoop(runtime);
     const original=process.env.AVENRAIL_CODEX_PATH;
     process.env.AVENRAIL_CODEX_PATH='/usr/bin/false';
     t.after(()=>{if(original===undefined)delete process.env.AVENRAIL_CODEX_PATH;else process.env.AVENRAIL_CODEX_PATH=original;});
@@ -129,6 +138,7 @@ test('host replaces a killed Supervisor after a real worker checkpoint and compl
             await fs.writeFile(path.join(input.dataDir,'fixture-checkpoint'),input.runId);
             setInterval(()=>{},1000);
         }`);
+    const runtimeId=digest(JSON.stringify(await fileManifest(path.join(runtime,'src'))));
     const start=runSupervised({prompt:'Return 2.',dataDir:data,maxSeconds:45},{runtimeRoot:runtime,pollMs:30});
     const checkpoint=(async()=>{
         let id='';
@@ -151,6 +161,7 @@ test('host replaces a killed Supervisor after a real worker checkpoint and compl
     })();
     const [result,before]=await Promise.all([start,checkpoint]);
     assert.equal(result.status,'SUCCESS',result.supervision?.error);
+    assert.deepEqual(result.productVersions.map((v:{id:string})=>v.id),[runtimeId]);
     assert.equal(result.id,before.id);assert.equal(result.candidateId,before.candidateId);assert.equal(result.verificationId,before.verificationId);
     assert.equal(result.calls.filter((c:any)=>c.role==='executor').length,1);
     assert.equal(result.calls.filter((c:any)=>c.role==='verifier').length,1);
@@ -169,6 +180,7 @@ test('host replaces a killed Supervisor after a real worker checkpoint and compl
 
 test('a waiting task survives loss of its host, consumes fresh input and honors the existing budget', {timeout:45000},async t=>{
     const base=await testDirectory(t,'supervisor-wait-');
+    const runSupervised=await stagedSupervisor(base);
     const data=path.join(base,'records'),runtime=path.join(base,'runtime'),worker=path.join(runtime,'src','orchestration');
     await fs.mkdir(worker,{recursive:true});await fs.writeFile(path.join(runtime,'package.json'),'{"type":"module"}');
     await fs.symlink(path.join(canonicalRuntime,'node_modules'),path.join(runtime,'node_modules'));
@@ -205,7 +217,7 @@ test('a waiting task survives loss of its host, consumes fresh input and honors 
         const before=await read(path.join(run,'supervision.json'));
         assert.equal(before.waiting.reason,'Provide the ticket number');
         const direct=spawnSync(process.execPath,['--import','tsx','src/cli/cli.ts','resume',waitingId,'--no-supervisor','--data-dir',data],
-            {cwd:canonicalRuntime,encoding:'utf8',timeout:5000});
+            {cwd:path.join(base,'host'),encoding:'utf8',timeout:5000});
         assert.equal(direct.status,4,direct.stderr);
         assert.match(direct.stderr,/EEXIST/);
         const lock=await read(path.join(data,'task-owners',waitingId,'active.lock'));
@@ -230,13 +242,12 @@ test('a waiting task survives loss of its host, consumes fresh input and honors 
 
 test('deadline is published after confirming the interrupted worker has stopped', {timeout:25000},async t=>{
     const base=await testDirectory(t,'supervisor-deadline-');
+    const runSupervised=await stagedSupervisor(base);
     const runtime=path.join(base,'runtime'),data=path.join(base,'records'),worker=path.join(runtime,'src','orchestration');
-    await fs.mkdir(worker,{recursive:true});await fs.writeFile(path.join(runtime,'package.json'),'{"type":"module"}');
-    await fs.symlink(path.join(canonicalRuntime,'node_modules'),path.join(runtime,'node_modules'));
-    const workspace=new URL('../../src/workspace/workspace.ts',import.meta.url).href;
+    await stageTestRuntime(runtime);
     await fs.writeFile(path.join(worker,'supervisor-worker.ts'),`
         import fs from 'node:fs/promises';import path from 'node:path';
-        import {acquireLease} from ${JSON.stringify(workspace)};
+        import {acquireLease} from '../workspace/workspace.js';
         const dir=process.argv[2],input=JSON.parse(await fs.readFile(path.join(dir,'request.json'),'utf8'));
         const id=input.runId,root=path.join(input.dataDir,'runs',id),work=path.join(input.dataDir,'workspaces',id);
         const lease=await acquireLease(input.dataDir,id);
@@ -256,15 +267,14 @@ test('deadline is published after confirming the interrupted worker has stopped'
 
 test('unavailable recovery review returns its receipt without diagnosing the worker again',async t=>{
     const base=await testDirectory(t,'unavailable-review-'),runtime=path.join(base,'runtime'),data=path.join(base,'data');
+    const runSupervised=await stagedSupervisor(base);
     const workerDir=path.join(runtime,'src/orchestration');
-    await fs.mkdir(workerDir,{recursive:true});
-    await fs.symlink(path.join(canonicalRuntime,'node_modules'),path.join(runtime,'node_modules'));
-    const live=path.join(canonicalRuntime,'src/orchestration/supervisor-live.ts');
+    await stageTestRuntime(runtime);
     await fs.writeFile(path.join(workerDir,'supervisor-worker.ts'),`
         import fs from 'node:fs/promises';
         import path from 'node:path';
-        import {atomic} from ${JSON.stringify(path.join(canonicalRuntime,'src/orchestration/run.ts'))};
-        import {liveHandoff,roleRecoveryIssue} from ${JSON.stringify(live)};
+        import {atomic} from '../state/atomic.js';
+        import {liveHandoff,roleRecoveryIssue} from './supervisor-live.js';
         const attempt=process.argv[2],input=JSON.parse(await fs.readFile(path.join(attempt,'request.json'),'utf8'));
         const id=input.runId,root=path.join(input.dataDir,'runs',id);
         const call={dir:path.join(root,'calls','1-verifier'),role:'verifier',status:'DEADLINE',stopConfirmed:true};

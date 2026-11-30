@@ -21,7 +21,7 @@ test('delivery ownership preserves product patch features and assigns formal pac
  const report={reviewedRequirementIds:['export','delivery'],limitations:[],missing:[],repositoryPatchRequestQuote:reqs[1].sourceQuote,
   repositoryPatchRequirementIds:['delivery'],deliverables:[product]};
  const scope=validateScopeAudit(report,contract,original);
- assert.deepEqual(scope.review.deliverables.map(d=>[d.stage,d.requirementIds]),[['project',['export']],['cli-delivery',['delivery']]]);
+ assert.deepEqual(scope.review.deliverables.map((d:{stage:string;requirementIds:string[]})=>[d.stage,d.requirementIds]),[['project',['export']],['cli-delivery',['delivery']]]);
  assert.deepEqual(currentScopeAudit({scopeAudit:scope,acceptanceContract:contract,originalRequest:original}),scope);
  assert.throws(()=>validateScopeAudit({...report,repositoryPatchRequirementIds:['export']},contract,original),/Invalid repository patch/);
  assert.throws(()=>validateScopeAudit({...report,repositoryPatchRequestQuote:'out of scope'},contract,original),/exact original/);

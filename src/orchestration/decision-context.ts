@@ -75,6 +75,18 @@ export async function observedPlanningIds(state:any):Promise<string[]> {
   }
   return ids;
 }
+/** Resolve the original successful read, even after it rotates out of the short context. */
+export async function priorFileObservation(root:string,state:any,file:string){
+  for(const r of boundCandidateObservations(state,true)){
+    if(r.state!=='OBSERVED'||r.spec?.kind!=='file'||r.spec.path!==file)continue;
+    if(!(await readableObservationReports(root,[r])).length)continue;
+    const report=JSON.parse(await fs.readFile(r.rawRef,'utf8'));
+    if(report.purpose===r.purpose&&report.state===r.state&&report.observationId===r.observationId&&report.rawRef===r.rawRef&&
+       report.candidateId===r.candidateId&&report.contractDigest===r.contractDigest&&report.environment===r.environment&&
+       report.spec?.kind==='file'&&report.spec.path===file&&report.facts?.kind==='file'&&report.facts.path===file&&
+       report.facts.sha256===r.facts?.sha256)return report;
+  }
+}
 function observation(o:any) {
   return {check:o.check,status:o.status,required:o.required,method:o.method,requirementIds:o.requirementIds,
     candidateId:o.candidateId,verificationId:o.verificationId,sourceQuote:o.sourceQuote,

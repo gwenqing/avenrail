@@ -104,3 +104,14 @@ export async function seedDiagnosticChecks(scratch:string,groups:Group[]) {
  }
  return offers;
 }
+
+/** Promote definitions from the latest executed diagnostic. Verdicts always come from a fresh formal execution. */
+export async function passingDiagnosticSeed(ctx:Context){
+ const entry=ctx.history.slice().reverse().find(h=>h.decision?.kind==='verify'&&h.result?.candidateId===ctx.candidateId&&
+  h.result.contractDigest===ctx.contract.digest&&(h.result.verificationId||h.result.diagnosticId));
+ if(entry?.result.status!=='DIAGNOSTIC_PASS'||entry.result.environment!==ctx.environment)return;
+ const [group]=await eligibleDiagnosticDefinitions({...ctx,history:[entry]});
+ if(!group||group.checks.some(c=>c.previousStatus!=='PASS'))return;
+ return {digest:entry.result.planDigest,requirementIds:group.requirementIds as string[],
+  plan:{contractDigest:ctx.contract.digest,coverage:group.coverage,reuseGuards:group.reuseGuards,checks:group.checks.map(c=>JSON.parse(c.bytes))}};
+}

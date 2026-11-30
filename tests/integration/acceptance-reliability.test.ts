@@ -4,6 +4,7 @@ import {promises as fs} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {planPreflight,reviewPlanWarnings} from '../../src/acceptance/plan-preflight.js';
+import {formalVerificationAfterDiagnostic} from '../../src/orchestration/recovery.js';
 import {failureDiagnosis} from '../../src/orchestration/failure-diagnosis.js';
 import {mergeContract,validatePlan,bindObservation} from '../../src/acceptance/acceptance.js';
 import {auditOriginalScope,currentScopeAudit,validateScopeAudit,requirementProgress} from '../../src/acceptance/scope-audit.js';
@@ -224,4 +225,44 @@ test('repair keeps a failed browser ID and accepts its new downstream oracle wit
  const fixed=await buildBatchedPlan({...input,failedCheckIds,generate:async()=>draft([browser,cmd])});
  assert.deepEqual(fixed.checks.map((c:any)=>c.id),[browser.id,cmd.id]);
  assert.deepEqual(fixed.checks[1],cmd);
+});
+
+test('a bound diagnostic after a rejected first formal plan returns to full acceptance',()=>{
+ const both=mergeContract(undefined,[requirement,{...requirement,id:'docs',text:'Return documents.',sourceQuote:'Return documents.'}],original);
+ const binding={candidateId:'candidate',contractDigest:both.digest,environment:'env'};
+ const rejection={decision:{kind:'verify'},result:{...binding,status:'ERROR',error:'Error: CHECKER_PLAN_INVALID: bad assertion'}};
+ const receipt={...binding,purpose:'DIAGNOSTIC',diagnosticId:'probe',planDigest:'plan',requirementIds:['auth']};
+ const diagnostic={...receipt,unchanged:true,status:'PASS',reportRef:'report.json',
+  observations:[{...receipt,status:'PASS',required:true,evidenceKind:'behavior'}]};
+ const state={candidateId:'candidate',acceptanceContract:both,planEnvironment:'env',revision:4,stopConfirmed:true,history:[rejection]};
+ const fresh=formalVerificationAfterDiagnostic(state,diagnostic);
+ assert.equal(fresh?.kind,'verify');
+ assert.equal(fresh?.authorization?.diagnosticId,'probe');
+ assert.equal(fresh?.verificationId,'');
+ assert.ok(!Object.hasOwn(fresh!,'verificationRequirementIds'));
+ assert.equal(formalVerificationAfterDiagnostic({...state,history:[]},diagnostic),undefined);
+ assert.equal(formalVerificationAfterDiagnostic({...state,history:[{...rejection,decision:{kind:'verify',verificationRequirementIds:['auth']}}]},diagnostic),undefined);
+ assert.equal(formalVerificationAfterDiagnostic(state,{...diagnostic,observations:[]}),undefined);
+ assert.equal(formalVerificationAfterDiagnostic(state,{...diagnostic,environment:'different'}),undefined);
+});
+
+test('repeated invalid formal steps split a planning group and retain the entire contract on replay',async t=>{
+ const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-split-preflight-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const docs={...requirement,id:'docs',text:'Return documents.',sourceQuote:'Return documents.'};
+ const both=mergeContract(undefined,[requirement,docs],original);
+ const assignments:string[][]=[];
+ const input={root,candidateId:'c',environment:'env',contract:both,original,failedCheckIds:[],
+  generate:async(group:typeof both)=>{
+   assignments.push(group.requirements.map(r=>r.id));
+   return {contractDigest:both.digest,coverage:'Document access',checks:group.requirements.map(r=>({
+    ...check([step('GET',group.requirements.length>1?{status:999}:{status:200})]),
+    id:r.id,requirementIds:[r.id],sourceQuote:r.sourceQuote}))};
+  }};
+ const result=await buildBatchedPlan(input);
+ assert.deepEqual(assignments,[['auth','docs'],['auth','docs'],['auth'],['docs']]);
+ assert.deepEqual(result.checks.map((c:any)=>c.requirementIds),[['auth'],['docs']]);
+ validatePlan(result,both,original);
+ const replay=await buildBatchedPlan({...input,generate:async()=>{throw Error('split must reuse the validated groups');}});
+ assert.deepEqual(replay,result);
 });

@@ -5,8 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "node --import tsx src/cli/cli.ts",
-    "build": "tsc",
+    "build": "node --import tsx scripts/build.mjs",
     "start": "node lib/cli/cli.js",
+    "typecheck:tests": "tsc -p tsconfig.tests.json",
+    "pretest": "npm run typecheck:tests",
     "test": "node --import tsx --test --test-concurrency=1 tests/unit/*.test.ts tests/integration/*.test.ts",
     "test:unit": "node --import tsx --test --test-concurrency=1 tests/unit/*.test.ts",
     "test:integration": "node --import tsx --test --test-concurrency=1 tests/integration/*.test.ts",

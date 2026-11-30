@@ -8,7 +8,7 @@ import {chromium} from 'playwright';
 import {execute,codexPath} from '../backends/codex.js';
 import {acquireLease,assertControlLocation} from '../workspace/workspace.js';
 import {serve} from '../verification/web.js';
-import {atomic} from '../orchestration/run.js';
+import {atomic} from '../state/atomic.js';
 import {classifyFailure} from '../backends/events.js';
 export async function doctor(maxSeconds=300){
  const id='doctor-'+new Date().toISOString().replace(/[:.]/g,'-'),data=path.resolve('runtime-data'),root=path.join(data,'doctor',id),deadline=Date.now()+maxSeconds*1000;await assertControlLocation(data);const lease=await acquireLease(data,id);

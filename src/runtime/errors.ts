@@ -27,6 +27,8 @@ export class RoleConfigurationError extends Error {
  }
 }
 
+export class CheckerReviewBindingError extends Error {}
+
 export class SupervisorReplan extends Error {}
 export class SupervisorReviewUnavailable extends Error {}
 

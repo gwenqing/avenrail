@@ -1,4 +1,6 @@
-import type {AgentBackend,NativeRequest} from '../backends/types.js';
+import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
+import type {AgentBackend,NativeRequest,NativeResult} from '../backends/types.js';
 import {validateAssignedPlan,type AcceptanceContract} from '../acceptance/acceptance.js';
 import {planReuseBlockers,readablePlanSources} from '../acceptance/plan-reuse.js';
 import {copySnapshot,digest,fileManifest} from '../workspace/project.js';
@@ -7,8 +9,8 @@ import {codexOutput} from '../backends/output.js';
 import {unwrapDecisionOutput} from '../orchestration/decision-schema.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { atomic } from '../orchestration/run.js';
-import { collectPlanFragments, readBoundedArtifact, readFragmentArchive, readPlanArtifact } from '../acceptance/plan-artifact.js';
+import { atomic } from '../state/atomic.js';
+import { type FragmentReceipt, collectPlanFragments, readBoundedArtifact, readFragmentArchive, readPlanArtifact } from '../acceptance/plan-artifact.js';
 import type { Metrics } from '../state/runtime-metrics.js';
 export type RolePreparation = {
     root: string;
@@ -39,7 +41,6 @@ export type RolePreparation = {
     dependencyNetwork?:boolean;
     readRoots?:string[];
 };
-type FragmentReceipt = {candidateId:string;scope:string;requirementIds:string[];digest:string;path:string;status:'UNACCEPTED_FRAGMENTS'|'UNACCEPTED_DRAFT'};
 export function verifierFragmentScope(candidateId:string,contractDigest:string,environment:string,intentDigest?:string){
     return digest(JSON.stringify([candidateId,contractDigest,environment,...(intentDigest?[intentDigest]:[])]));
 }
@@ -115,6 +116,17 @@ async function restoreFragments(task:RolePreparation,scratch:string,ids:string[]
 
 // Parse the data argument before publishing the plan. It is never executable code.
 export const planWriteProgram='JSON.parse(process.argv[2]);require("fs").writeFileSync(process.argv[1],process.argv[2])';
+let draftChecker:Promise<string>|undefined;
+function bundledDraftChecker(){
+    if(!draftChecker){
+        const moduleFile=fileURLToPath(import.meta.url);
+        const entry=path.resolve(path.dirname(moduleFile),'../acceptance/draft-check'+path.extname(moduleFile));
+        const esbuild:typeof import('esbuild')=createRequire(import.meta.url)('esbuild');
+        draftChecker=esbuild.build({entryPoints:[entry],bundle:true,platform:'node',format:'esm',write:false})
+            .then(result=>result.outputFiles[0].text).catch(error=>{draftChecker=undefined;throw error;});
+    }
+    return draftChecker;
+}
 const browserHandoffFile='browser-handoff.json';
 const browserHandoffReason='BROWSER_ENVIRONMENT_UNAVAILABLE';
 
@@ -161,7 +173,8 @@ export async function prepareRoleCall(input: RolePreparation | SupervisorPrepara
     const supervisor = 'directory' in input ? input : undefined;
     const outputSchema=roleResponseSchema(role,input.outputSchema);
     const dir = 'directory' in input ? input.directory : path.join(input.root, 'calls', input.index + '-' + role);
-    await fs.mkdir(dir, { recursive: true });
+    await fs.mkdir(path.dirname(dir), {recursive:true});
+    await fs.mkdir(dir, {recursive:Boolean(supervisor)});
     let schemaFile: string | undefined;
     if (outputSchema) {
         schemaFile = path.join(dir, 'schema.json');
@@ -197,10 +210,15 @@ export async function prepareRoleCall(input: RolePreparation | SupervisorPrepara
         await atomic(schemaRef,task.planSchema);
         const recovered=await restoreFragments(task,scratch,requirementIds,sourceRoot);
         prefilledDigest=recovered?.prefilledDigest;
+        if(task.draftBinding){
+            await fs.writeFile(path.join(scratch,'draft-check.mjs'),await bundledDraftChecker(),{flag:'wx'});
+            await atomic(path.join(scratch,'draft-assignment.json'),{contract:task.draftBinding.contract,original:task.draftBinding.original,requirementIds});
+            prompt+='\nBefore confirming, run node ./draft-check.mjs in verifier scratch. It uses the host manifest reader and assigned-plan validator without executing checks. Fix only the named file or field, retain the other item files and rerun in this call.';
+        }
         prompt+='\nPLAN TRANSPORT: Your working directory is '+scratch+'. Here, save each ready check immediately as item-<name>.json. Each item is one check object. '+
             'Finish by writing plan.json with coverage, contractDigest, reuseGuards and checks in execution order, e.g. [{"checkFile":"item-first.json"}]. '+
             'reuseGuards is an array of existing candidate-relative file paths, or [] when no guard is needed. Inline checks also work. The full expanded schema is at '+schemaRef+'. Supply each check ID, requirement IDs and quote, source references, evidence kind, assertion (subject/exercise/expected), required flag, method, positive timeoutMs and method inputs. '+
-            'For a Node program in check-name.js, use ["node","-e",{"sourceFile":"check-name.js"}]. The runtime embeds the source as one argument. Keep -e so Node evaluates it as code. '+
+            'For a Node program in check-name.js, use ["node","-e",{"sourceFile":"check-name.js"}]. The runtime embeds the source as one argument. The scratch filename must start with check-. To consume a browser trace, append the literal string "{browserEvidence:CHECK_ID}" after the sourceFile argument and include CHECK_ID in dependsOn. '+
             'Use a structured writer or serialize the object as data in a separate argv argument. With node -e the writer is '+JSON.stringify(planWriteProgram)+'. '+
             'Only construct and inspect drafts. The runtime runs the checks after confirming the manifest. Use managed browser steps for browser interactions. '+
             (prefilledDigest?'The runtime prefilled plan.json from unconfirmed checks for this exact assignment. Independently review the checks, sources and expected behavior, then explicitly confirm the manifest if complete or edit it before confirming. ':recovered?.restored?'Review the recovered item-recovered-*.json and check-* files already in scratch against this assignment before using them. ':'')+
@@ -216,7 +234,7 @@ export async function prepareRoleCall(input: RolePreparation | SupervisorPrepara
     return { dir, modelWork, scratch, role, request, limitSeconds, execute,prefilledDigest,prefilledReceipt:prefilledDigest?task?.priorPlanFragments:undefined,fragmentScope:task?.fragmentScope,requirementIds };
 }
 export type PreparedRole = Awaited<ReturnType<typeof prepareRoleCall>>;
-export async function collectRoleDraft(prepared: PreparedRole, r: any, candidateId: string) {
+export async function collectRoleDraft(prepared: PreparedRole, r: NativeResult, candidateId: string) {
     const { role, scratch, dir } = prepared;
     if (role === 'verifier' && r.stopConfirmed===true) {
         r.planCandidateId = candidateId;

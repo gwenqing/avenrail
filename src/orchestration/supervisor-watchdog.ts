@@ -2,7 +2,7 @@ import path from 'node:path';
 import {promises as fs} from 'node:fs';
 import {SupervisorEventTail,SupervisorProgress} from './supervisor-progress.js';
 import {armDeadline} from '../runtime/deadline-timer.js';
-import {atomic} from './run.js';
+import {atomic} from '../state/atomic.js';
 import type {NativeRequest,NativeResult} from '../backends/types.js';
 
 /** Host-side watchdog for the supervisor's own diagnosis/repair/review calls.

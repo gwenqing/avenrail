@@ -69,6 +69,27 @@ test('monitor ignores fresh stderr, worker logs, and timestamp-only state rewrit
  assert.equal(m.progress.snapshot(1000).stalled,true);assert.ok(m.progress.snapshot(1000).activityIdleMs<200);
 });
 
+test('the watchdog tails only the recorded active call and ignores late output after stop',async t=>{
+ const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-active-log-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const current=path.join(root,'calls','3-verifier'),old=path.join(root,'calls','74-verifier');
+ for(const dir of [current,old]){
+  await fs.mkdir(dir,{recursive:true});await fs.writeFile(path.join(dir,'stdout.jsonl'),'');
+ }
+ const record=(stopConfirmed:boolean)=>fs.writeFile(path.join(root,'run.json'),JSON.stringify({
+  revision:1,stopConfirmed,activity:{phase:'verifier',call:3}}));
+ let now=0;const monitor=new SupervisorProgressMonitor(()=>now);
+ await record(false);await monitor.poll(root,root);
+ now=500;await fs.appendFile(path.join(old,'stdout.jsonl'),JSON.stringify(command('previous attempt'))+'\n');
+ await monitor.poll(root,root);assert.equal(monitor.progress.snapshot(1000).idleMs,500);
+ await fs.appendFile(path.join(current,'stdout.jsonl'),JSON.stringify(command('current attempt'))+'\n');
+ await monitor.poll(root,root);assert.equal(monitor.progress.snapshot(1000).idleMs,0);
+ await record(true);await monitor.poll(root,root);
+ now=1500;await fs.appendFile(path.join(current,'stdout.jsonl'),JSON.stringify(command('late'))+'\n');
+ await monitor.poll(root,root);assert.equal(monitor.progress.snapshot(1000).activeCall,null);
+ assert.equal(monitor.progress.snapshot(1000).stalled,true);
+});
+
 test('a log flood cannot trickle old tool completions into later watchdog polls',async t=>{
  const root=await fs.mkdtemp(path.join(tmpdir(),'avenrail-progress-flood-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const file=path.join(root,'stdout.jsonl'),tail=new SupervisorEventTail(),events:any[]=[];

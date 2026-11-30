@@ -2,7 +2,7 @@ import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {contentManifest,copySnapshot,digest,fileManifest,sameFiles} from '../workspace/project.js';
-import {atomic} from '../orchestration/run.js';
+import {atomic} from './atomic.js';
 
 /** Source checkpoints live outside the executor's writable workspace. Publish only complete copies. */
 export async function saveCheckpoint(root:string,project:string) {

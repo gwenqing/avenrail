@@ -13,7 +13,7 @@ export function prepareIsolationRoots(writeRoots:string[]){
   try{mkdirSync(path.join(root,'.aws'),{mode:0o700});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
  }
 }
-export function scopedFilesystem(input:{readRoots:string[];writeRoots:string[];executables?:string[];denyRoots?:string[];credentialRoots?:string[]}){
+export function scopedFilesystem(input:{readRoots:string[];writeRoots:string[];readOnlyRoots?:string[];executables?:string[];denyRoots?:string[];credentialRoots?:string[]}){
  const entries=new Map<string,string>([[':minimal','read']]);
  for(const root of [...(process.platform==='linux'?['/usr','/bin','/sbin','/lib','/lib64','/etc/ssl','/etc/ld.so.cache','/etc/resolv.conf','/etc/nsswitch.conf','/etc/hosts','/etc/passwd','/etc/group']:['/System','/usr','/bin','/sbin','/Library','/private/etc','/dev','/opt/homebrew']),path.join(homedir(),'.pyenv'),path.join(homedir(),'.codex','tmp'),path.join(product,'lib'),path.join(product,'node_modules'),path.join(product,'package.json')])entries.set(root,'read');
  for(const executable of input.executables??[])entries.set(path.dirname(path.dirname(executable)),'read');
@@ -21,6 +21,7 @@ export function scopedFilesystem(input:{readRoots:string[];writeRoots:string[];e
   const marker=dir.indexOf('/dependencies/');entries.set(marker>=0?dir.slice(0,marker)+'/dependencies':dir,'read');
  }
  for(const root of input.readRoots)entries.set(path.resolve(root),'read');for(const root of input.writeRoots)entries.set(path.resolve(root),'write');
+ for(const root of input.readOnlyRoots??[])entries.set(path.resolve(root),'read');
  // Linux resolver files may be symlinks into /run (systemd/WSL). Bind only their
  // actual targets; exposing all of /run would also expose unrelated services.
  if(process.platform==='linux')for(const file of ['/etc/resolv.conf','/etc/hosts']){

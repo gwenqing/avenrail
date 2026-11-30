@@ -1,3 +1,5 @@
+import {checkBuild} from '../workspace/build-identity.js';
+import {digest,fileManifest} from '../workspace/project.js';
 import {taskResultSummary} from '../state/task-result.js';
 import {fork} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -8,7 +10,7 @@ import {acquireLease} from '../workspace/workspace.js';
 import {supervisorFailureSignature} from './supervisor-policy.js';
 import type {SupervisedInput,SupervisedProgress} from './supervisor.js';
 
-export type SessionIdentity={id:string;runId:string;deadline:number|null;extensions:number};
+export type SessionIdentity={id:string;runId:string;deadline:number|null;hostVersion?:string;extensions:number};
 export type HostRequest={input:SupervisedInput;options:{runtimeRoot?:string;pollMs?:number;compactResult?:boolean};identity:SessionIdentity;restart:number};
 type Notice={progress:SupervisedProgress}|{recorded:string};
 type Reply=Notice|{result:any}|{error:string};
@@ -131,6 +133,12 @@ if(process.argv[1]&&path.resolve(process.argv[1])===entry&&process.send){
         started=true;
         const req=message.request;
         try{
+            if(req.identity.hostVersion){
+                const runtime=path.resolve(path.dirname(entry),'../..');
+                const version=digest(JSON.stringify(await fileManifest(path.join(runtime,'src'))));
+                if(version!==req.identity.hostVersion)throw Error('Supervisor source changed since CLI invocation');
+                if(entry.endsWith('.js'))await checkBuild(runtime,version);
+            }
             const notice=(event:Notice)=>{void send(event);};
             const result=process.argv[2]==='host'?await ownTask(req,notice,abort.signal):
                 await (await import('./supervisor.js')).runSupervisorSession(req,notice,abort.signal);

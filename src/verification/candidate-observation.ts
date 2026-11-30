@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {constants,promises as fs} from 'node:fs';
 import path from 'node:path';
 import {validateContract,type AcceptanceContract} from '../acceptance/acceptance.js';
-import {atomic} from '../orchestration/run.js';
+import {atomic} from '../state/atomic.js';
 import {digest,fileIdentity,fileManifest} from '../workspace/project.js';
 import {candidateFile} from './browser-actions.js';
 import {collectOfflinePage,type OfflineObservationIsolation} from './verification-tools.js';

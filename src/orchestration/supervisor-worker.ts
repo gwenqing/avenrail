@@ -2,7 +2,7 @@ import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {liveHandoff} from './supervisor-live.js';
 import {runNext,type RunNextInput} from './next.js';
-import {atomic} from './run.js';
+import {atomic} from '../state/atomic.js';
 import {writeFileSync,renameSync} from 'node:fs';
 
 const directory=path.resolve(process.argv[2]);

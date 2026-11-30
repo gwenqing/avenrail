@@ -1,15 +1,25 @@
+import type {RunDecision} from '../state/run-state.js';
+import {planPreflight} from '../acceptance/plan-preflight.js';
+import {browserProgress,type BrowserStep} from '../verification/browser-retry.js';
+import {readBoundedArtifact} from '../acceptance/plan-artifact.js';
+import {validateAssignedPlan} from '../acceptance/acceptance.js';
 import {createHash, randomUUID} from 'node:crypto';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {atomic} from './run.js';
+import {atomic} from '../state/atomic.js';
 import {checkedVerificationScope,registeredVerificationIds} from './verification-scope.js';
 import {candidateObservationSpecSchema,validateCandidateObservationSpec,validateObservationRequirementIds,type CandidateObservationSpec} from '../verification/candidate-observation.js';
+import {validateBrowserSteps} from '../verification/browser-step-preflight.js';
+import {diagnosticFailurePaths,rejectRepeatedPaths,type DiagnosticFailurePath} from '../verification/failed-paths.js';
+import {recentFailedSteps} from '../acceptance/review-evidence.js';
 import {failureDiagnosis} from './failure-diagnosis.js';
 import {SupervisorReplan} from '../runtime/errors.js';
 
 export type LiveIssue = {kind:string; detail:string; evidenceIds:string[]};
+type BrowserRetry={diagnosticId:string;sourceCheck?:string;steps:BrowserStep[];entry?:string;requirementId?:string};
 export type LiveAdvice = {
+    browserRetry?:BrowserRetry;
     action:'continue'|'replan'; owner:'controller'|'executor'|'verifier'; target:string;
     guidance:string; nextAction:string; expectedObservation:string; ifContradicted:string; evidenceRefs:string[]; verificationRequirementIds?:string[]; observation?:CandidateObservationSpec;
 };
@@ -35,13 +45,19 @@ export async function optionalLive<T>(file:string):Promise<T|undefined>{
 }
 
 // A diagnostic is independently readable only after the worker published its outcome for this candidate.
-export async function publishedDiagnosticReports(root:string,state:any):Promise<string[]>{
-    const recent=(state.history??[]).slice(-5).map((h:any)=>h.result).filter((r:any)=>
+export async function publishedDiagnosticEvidence(root:string,state:any,includePaths=false){
+    const recent=(state.history??[]).map((h:any)=>h.result).filter((r:any)=>
         r?.purpose==='DIAGNOSTIC'&&r.candidateId===state.candidateId&&r.contractDigest===state.acceptanceContract?.digest&&
-        typeof r.reportRef==='string'&&/^diagnostic-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(r.diagnosticId));
-    if(!recent.length)return [];
-    const realRoot=await fs.realpath(root),refs:string[]=[];
-    for(const entry of recent){
+        (!r.environment||r.environment===state.planEnvironment)&&typeof r.reportRef==='string'&&/^diagnostic-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(r.diagnosticId));
+    const paths:DiagnosticFailurePath[]=[];
+    const latest=new Map<string,{status:string;reportRef:string;checks:string[]}>();
+    if(!recent.length)return {refs:[],steps:[],paths,requirements:Object.fromEntries(latest)};
+    // Retain the two most recent outcomes per requirement even when other work intervenes.
+    const counts=new Map<string,number>();
+    const realRoot=await fs.realpath(root),reports:{file:string;result:any}[]=[];
+    for(const entry of recent.reverse()){
+        const ids:string[]=entry.requirementIds??[];
+        if(reports.length>=5&&ids.every(id=>(counts.get(id)??0)>=2))continue;
         const relative=path.join('diagnostics',entry.diagnosticId,'report.json');
         const file=path.join(realRoot,relative);
         if(entry.reportRef!==file&&entry.reportRef!==path.resolve(root,relative))continue;
@@ -50,9 +66,58 @@ export async function publishedDiagnosticReports(root:string,state:any):Promise<
         const report=await optionalLive<any>(file);
         if(report?.purpose==='DIAGNOSTIC'&&report.diagnosticId===entry.diagnosticId&&report.candidateId===entry.candidateId&&
             report.contractDigest===entry.contractDigest&&report.environment===state.planEnvironment&&
-            entry.status==='DIAGNOSTIC_'+report.status)refs.push(file);
+            entry.planDigest===report.planDigest&&entry.status==='DIAGNOSTIC_'+report.status){
+            reports.push({file,result:report});
+            for(const id of ids){
+                if(!report.requirementIds?.includes(id))continue;
+                const rows=(report.observations??[]).filter((row:any)=>row.required&&row.requirementIds?.includes(id)&&
+                    row.candidateId===entry.candidateId&&row.planDigest===entry.planDigest&&row.diagnosticId===entry.diagnosticId&&row.contractDigest===entry.contractDigest);
+                if(!rows.length)continue;
+                counts.set(id,(counts.get(id)??0)+1);
+                if(!latest.has(id))latest.set(id,{status:rows.every((r:any)=>r.status==='PASS')?'PASS':'UNRESOLVED',
+                    reportRef:file,checks:rows.map((r:any)=>r.check)});
+            }
+        }
     }
-    return [...new Set(refs)];
+    reports.reverse();
+    // Older runs keep the remaining steps only in the sealed plan.
+    for(const {file,result} of reports){
+        const failed=result.observations?.filter((o:any)=>o.method==='browser'&&o.status==='FAIL'&&!o.browserProgress);
+        if(!failed?.length)continue;
+        const dir=path.dirname(file);
+        if(result.planRef!==path.join(dir,'plan.json'))continue;
+        try{
+            const plan=JSON.parse(await readBoundedArtifact(dir,'plan.json',2*1024*1024));
+            if(plan.diagnosticId!==result.diagnosticId||plan.candidateId!==state.candidateId||plan.environment!==state.planEnvironment||
+                validateAssignedPlan(plan,state.acceptanceContract,state.originalRequest,result.requirementIds)!==result.planDigest)continue;
+            for(const o of failed)o.browserProgress=browserProgress(o,plan.checks.find((c:any)=>c.id===o.check)?.steps);
+        }catch{ /* Trace-only summaries remain available for legacy or unavailable plans. */ }
+    }
+    if(includePaths)for(const {file,result} of reports)paths.push(...await diagnosticFailurePaths(file,result,state.acceptanceContract,state.originalRequest));
+    return {paths,requirements:Object.fromEntries(latest),refs:[...new Set(reports.map(row=>row.file))],
+        steps:recentFailedSteps(reports,state.candidateId,state.acceptanceContract?.digest,state.planEnvironment)};
+}
+
+export function checkDiagnosticRedispatch(d:any,requirements:Record<string,{status:string;reportRef:string}>,state:any){
+    const ids:string[]=d.verificationRequirementIds??[];
+    if(!ids.length||!ids.every(id=>requirements[id]?.status==='PASS')||pendingSupervisorOrder(state)?.advice.browserRetry)return;
+    const refs=[...new Set(ids.map(id=>requirements[id].reportRef))];
+    // A later formal execution supplies new evidence for the next diagnostic cycle.
+    for(const h of [...(state.history??[])].reverse()){
+        const r=h.result;
+        if(!r||r.candidateId!==state.candidateId||r.contractDigest!==state.acceptanceContract?.digest)continue;
+        if(refs.includes(r.reportRef))break;
+        if(r.verificationId&&r.purpose!=='DIAGNOSTIC'&&['PASS','FAIL'].includes(r.status)&&
+            r.observations?.some((row:any)=>row.required&&row.requirementIds?.some((id:string)=>ids.includes(id))))return;
+    }
+    const gap=typeof d.diagnosticGap==='string'?d.diagnosticGap.trim():'';
+    if(typeof gap==='string'&&gap.length&&refs.every(ref=>d.evidenceRefs?.includes(ref)))return;
+    throw Error('These diagnostic requirements already have passing observations. Reuse '+JSON.stringify(refs)+
+        '. For a different assertion or conflicting evidence, cite the passing reports and specify the missing observation in diagnosticGap. Full verification remains available.');
+}
+
+export async function publishedDiagnosticReports(root:string,state:any):Promise<string[]>{
+    return (await publishedDiagnosticEvidence(root,state)).refs;
 }
 
 export function handoffIssue(s:any):LiveIssue|undefined {
@@ -63,8 +128,7 @@ export function handoffIssue(s:any):LiveIssue|undefined {
         r.contractDigest&&r.contractDigest!==s.acceptanceContract?.digest)return;
     if(h.decision.kind==='verify'&&r.purpose==='DIAGNOSTIC'&&r.status==='DIAGNOSTIC_FAIL'&&
         (!r.environment||r.environment===s.planEnvironment)&&r.contractDigest===s.acceptanceContract?.digest&&typeof r.diagnosticId==='string'&&
-        r.observations?.some((o:any)=>o.method==='browser'&&o.status==='PASS')&&
-        r.observations?.some((o:any)=>o.method==='command'&&o.required&&o.status==='FAIL')){
+        r.observations?.some((o:any)=>o.required&&o.status==='FAIL')){
         return {kind:'failed-diagnostic',detail:'Inspect the failed required observation and its actual inputs.',evidenceIds:[r.diagnosticId]};
     }
     if(h.decision.kind==='verify'&&r.status==='FAIL'&&r.verificationId){
@@ -98,10 +162,11 @@ export function supervisionHistory(state:any){
             if(!result||decision?.kind!=='verify'||decision.candidateId!==state.candidateId||
                 entry.revision<request.revision||result.contractDigest&&result.contractDigest!==request.contractDigest||
                 result.environment&&result.environment!==request.environment)return false;
+            if(advice.browserRetry&&result.browserRetryReceipt?.supervisorRef!==review.ref&&decision.authorization?.supervisorRef!==review.ref)return false;
             const scope=result.requirementIds??decision.verificationRequirementIds;
             return !ids.length||!scope?.length||ids.some(id=>scope.includes(id));
         }).slice(-3).map(({revision,result}:any)=>({
-            revision,status:result.status,error:short(result.error).slice(0,500),report:result.reportRef??result.verificationId,
+            revision,...result.browserRetryReceipt?{browserRetryReceipt:result.browserRetryReceipt}:{},status:result.status,error:short(result.error).slice(0,500),report:result.reportRef??result.verificationId,
             failedChecks:(result.observations??[]).filter((o:any)=>o.required&&o.status!=='PASS'&&
                 (!ids.length||o.requirementIds?.some((id:string)=>ids.includes(id)))).slice(0,3).map((o:any)=>({
                     check:o.check,status:o.status,requirementIds:o.requirementIds,error:short(o.error||o.stderr).slice(0,450)}))
@@ -138,7 +203,8 @@ export function repeatedPreflightAfterReplan(state:any){
         const prior=history.find((e:any)=>String(e.revision)===review.request.issue.evidenceIds[0]);
         if(!prior||prior.revision>=latest.revision||prior.decision?.kind!=='verify'||!matchesScope(prior))continue;
         const previousScope=scopeOf(prior);
-        const ids=scopeOf(latest).filter(id=>previousScope.includes(id)&&registered.includes(id));
+        const directed=review.advice.verificationRequirementIds;
+        const ids=scopeOf(latest).filter(id=>previousScope.includes(id)&&registered.includes(id)&&(!directed?.length||directed.includes(id)));
         if(!ids.length)continue;
         const previous=preflightErrors(prior);
         for(const error of errors){
@@ -155,7 +221,7 @@ export function repeatedPreflightAfterReplan(state:any){
 
 export function validateRecoveryChange(repeat:ReturnType<typeof repeatedPreflightAfterReplan>,advice:LiveAdvice,registered:string[]){
     if(!repeat)return;
-    if(advice.action!=='replan'||advice.nextAction.trim()===repeat.previousDirection.trim())
+    if(advice.action!=='replan'||(!advice.browserRetry&&!advice.observation&&advice.nextAction.trim()===repeat.previousDirection.trim()))
         throw Error('The same preflight rule failed after this direction. Choose a different recovery.');
     if(advice.owner==='executor')return;
     if(advice.owner!=='verifier'&&!advice.observation)throw Error('Address verification recovery to the verifier so the planning role receives the direction.');
@@ -171,6 +237,10 @@ function issueKey(r:LiveRequest){
     return createHash('sha256').update(JSON.stringify([r.runId,r.candidateId,r.contractDigest,r.environment,r.issue])).digest('hex');
 }
 
+function delegationKey(request:LiveRequest,proposal:string){
+    return issueKey({...request,issue:{...request.issue,detail:request.issue.detail+'\n'+proposal}});
+}
+
 export function adviceTargets(request:LiveRequest,state:any):string[]{
     return [...new Set<string>([...(state.acceptanceContract?.requirements??[]).map((r:any)=>r.id),...request.issue.evidenceIds,
         request.stage].filter(id=>typeof id==='string'&&id.trim()))];
@@ -178,7 +248,7 @@ export function adviceTargets(request:LiveRequest,state:any):string[]{
 const instructionFields=['guidance','nextAction','expectedObservation','ifContradicted'] as const;
 const owners=['controller','executor','verifier'];
 const instruction={type:'string',minLength:1,maxLength:320};
-export function liveSchema(targets:string[],registered:string[]=[],canObserve=false){
+export function liveSchema(targets:string[],registered:string[]=[],canObserve=false,requireRetry=false){
     // Extend a required field with a strict object variant. The original wire format stays valid.
     const target={type:'string',enum:targets};
     const scoped={type:'object',additionalProperties:false,required:['target','verificationRequirementIds'],properties:{
@@ -189,12 +259,41 @@ export function liveSchema(targets:string[],registered:string[]=[],canObserve=fa
     if(canObserve&&registered.length)variants.push({type:'object',additionalProperties:false,required:['target','verificationRequirementIds','observation'],properties:{
         target,verificationRequirementIds:{type:'array',minItems:1,maxItems:registered.length,items:{type:'string',enum:registered}},observation:candidateObservationSpecSchema
     }});
-    return {type:'object',additionalProperties:false,required:['action','owner','target',...instructionFields,'evidenceRefs'],properties:{
-        action:{type:'string',enum:['continue','replan']},owner:{type:'string',enum:owners},target:variants.length>1?{anyOf:variants}:target,
+    const field={type:'string',maxLength:1024};
+    const step={type:'object',additionalProperties:false,required:['action','selector','value','expected'],properties:{action:field,selector:field,value:field,expected:field}};
+    const timedStep={...step,required:[...step.required,'timeoutMs'],properties:{...step.properties,timeoutMs:{type:'integer',minimum:1}}};
+    const retryProbe={
+        type:'object',additionalProperties:false,required:['diagnosticId','steps'],
+        properties:{diagnosticId:{type:'string'},steps:{type:'array',minItems:1,maxItems:24,items:{anyOf:[step,timedStep]}}}
+    };
+    const browserRetry={anyOf:[{type:'null'},retryProbe,{...retryProbe,required:[...retryProbe.required,'sourceCheck'],
+        properties:{...retryProbe.properties,sourceCheck:field}}]};
+    return {type:'object',additionalProperties:false,required:['action','owner','target',...instructionFields,'evidenceRefs',...(requireRetry?['browserRetry']:[])],properties:{
+        ...(requireRetry?{browserRetry}:{}),action:{type:'string',enum:['continue','replan']},owner:{type:'string',enum:owners},target:variants.length>1?{anyOf:variants}:target,
         guidance:instruction,nextAction:instruction,expectedObservation:instruction,ifContradicted:instruction,
         evidenceRefs:{type:'array',minItems:1,maxItems:12,items:{type:'string'}}
     }};
 }
+/** At a write handoff the Controller has already selected the executor. The reviewer
+ * supplies objections to that exact proposal. Scheduling later checks is a separate decision. */
+export function delegationReviewSchema(targets:string[]){
+    const {target,guidance,nextAction,expectedObservation,ifContradicted,evidenceRefs}=liveSchema(targets).properties;
+    return {type:'object',additionalProperties:false,
+        required:['blockingDiscrepancy','target',...instructionFields,'evidenceRefs'],
+        properties:{blockingDiscrepancy:{anyOf:[{type:'null'},instruction]},target,guidance,nextAction,expectedObservation,ifContradicted,evidenceRefs}};
+}
+
+export function delegationAdvice(raw:any,targets:string[]):LiveAdvice{
+    if(!raw||!Object.hasOwn(raw,'blockingDiscrepancy')||typeof raw.target!=='string'||
+        ['owner','action','verificationRequirementIds','observation'].some(key=>Object.hasOwn(raw,key)))
+        throw Error('Review the pending delegation itself and identify any blocking discrepancy.');
+    const {blockingDiscrepancy,...fields}=raw;
+    if(blockingDiscrepancy===null)return checkLiveAdvice({...fields,action:'continue',owner:'executor'},targets);
+    if(typeof blockingDiscrepancy!=='string'||!blockingDiscrepancy.trim()||blockingDiscrepancy.length>instruction.maxLength)
+        throw Error('Identify the concrete discrepancy that prevents this delegation from proceeding.');
+    return checkLiveAdvice({...fields,guidance:blockingDiscrepancy,action:'replan',owner:'controller'},targets);
+}
+
 export function checkLiveAdvice(raw:any,targets:string[],registered:string[]=[],canObserve=false):LiveAdvice{
     const structured=raw?.target&&typeof raw.target==='object';
     if(structured&&(!Array.isArray(raw.target.verificationRequirementIds)||!raw.target.verificationRequirementIds.length||
@@ -221,13 +320,94 @@ export function checkLiveAdvice(raw:any,targets:string[],registered:string[]=[],
     }
     if(!Array.isArray(raw.evidenceRefs)||!raw.evidenceRefs.length||raw.evidenceRefs.length>12||
         raw.evidenceRefs.some((ref:unknown)=>typeof ref!=='string'||!ref.trim()||ref.length>2048))throw Error('Live advice needs original evidence file references');
-    return {action:raw.action,owner:raw.owner,target,...(ids?{verificationRequirementIds:ids}:{}),...(observation?{observation}:{}),guidance:raw.guidance.trim(),nextAction:raw.nextAction.trim(),
+    const probe=raw.browserRetry;
+    if(probe!=null&&(raw.action!=='replan'||raw.owner!=='verifier'||observation||typeof probe.diagnosticId!=='string'||
+        !Array.isArray(probe.steps)||!probe.steps.length||probe.steps.length>24||JSON.stringify(probe).length>12000))
+        throw Error('Invalid verifier recovery example');
+    return {action:raw.action,owner:raw.owner,target,...(probe?{browserRetry:probe}:{}),...(ids?{verificationRequirementIds:ids}:{}),...(observation?{observation}:{}),guidance:raw.guidance.trim(),nextAction:raw.nextAction.trim(),
         expectedObservation:raw.expectedObservation.trim(),ifContradicted:raw.ifContradicted.trim(),evidenceRefs:[...new Set<string>(raw.evidenceRefs)]};
 }
 
+export function stalledBrowserRoutes(paths:DiagnosticFailurePath[],repeat:ReturnType<typeof repeatedPreflightAfterReplan>){
+    return paths.filter(f=>repeat?.requirementIds.some(id=>f.requirementIds.includes(id))||paths.some(other=>
+        other.verificationId!==f.verificationId&&other.digest===f.digest&&other.requirementIds.some(id=>f.requirementIds.includes(id))));
+}
+
+export function validateBrowserRecovery(paths:DiagnosticFailurePath[],advice:LiveAdvice){
+    if(!paths.length)return;
+    if(advice.action!=='replan')throw Error('Choose a concrete recovery for the repeated browser failure.');
+    if(advice.observation||advice.owner==='executor')return;
+    const probe=advice.browserRetry;
+    const ids=advice.verificationRequirementIds??[advice.target];
+    const matches=paths.filter(f=>f.verificationId===probe?.diagnosticId&&f.requirementIds.some(id=>ids.includes(id))&&
+        (!probe?.sourceCheck||f.checkId===probe.sourceCheck));
+    if(new Set(matches.map(f=>f.entry)).size>1)throw Error('Select the failed offline entry by its listed sourceCheck.');
+    const prior=matches[0];
+    if(!prior||!probe)throw Error('Another verifier retry needs concrete corrected browser steps bound to the failed diagnostic.');
+    const errors:string[]=[];
+    validateBrowserSteps(probe.steps,(step,message)=>errors.push('browserRetry.steps['+(step-1)+']: '+message),true);
+    if(errors.length)throw Error('Invalid recovery step: '+errors.join('\n'));
+    const last=probe.steps.at(-1)!;
+    if(!last.action.startsWith('assert')&&!['captureText','capturePixels'].includes(last.action))
+        throw Error('Show the new observable result of the recovery steps.');
+    for(const failure of paths.filter(f=>f.entry===prior.entry)){
+        const steps=probe.steps.map((s,i)=>({...s,timeoutMs:s.timeoutMs??failure.stepTimeouts[i]}));
+        const check={method:'browser',id:'retry',requirementIds:ids,service:{file:prior.entry},timeoutMs:prior.timeoutMs,steps};
+        rejectRepeatedPaths({checks:[check]},[{...failure,digest:failure.probeDigest}]);
+    }
+    return {entry:prior.entry,requirementId:ids.find(id=>prior.requirementIds.includes(id))!};
+}
+
 export function describeLiveAdvice(a:LiveAdvice){
-    return [`${a.owner} → ${a.target}`,...(a.observation?['observe='+JSON.stringify(a.observation)]:[]),...(a.verificationRequirementIds?.length?['verificationRequirementIds='+JSON.stringify(a.verificationRequirementIds)]:[]),`依据：${a.guidance}`,`下一步：${a.nextAction}`,
+    return [`${a.owner} → ${a.target}`,...(a.browserRetry?['Reviewed browser steps: '+JSON.stringify(a.browserRetry)]:[]),...(a.observation?['observe='+JSON.stringify(a.observation)]:[]),...(a.verificationRequirementIds?.length?['verificationRequirementIds='+JSON.stringify(a.verificationRequirementIds)]:[]),`依据：${a.guidance}`,`下一步：${a.nextAction}`,
         `预期观察：${a.expectedObservation}`,`若不符：${a.ifContradicted}`].join(' · ');
+}
+
+/** Only expose the immutable submission belonging to the call under observation. */
+export async function pollSubmission(request:LiveRequest,state:any){
+    if(request.stage!=='poll'||!inLiveScope(request,state)||state.pendingDecision?.kind!=='verify')return;
+    const role=request.issue.evidenceIds.find(id=>/^\d+-(verifier|checker-review)$/.test(id));
+    if(!role)return;
+    const number=Number(role.split('-')[0]);
+    const calls=state.calls??[];
+    const call=role.endsWith('-verifier')
+        ?calls.find((c:any)=>c.dir===path.join(state.root,'calls',role))
+        :calls.findLast((c:any)=>c.role==='verifier'&&typeof c.dir==='string'&&parseInt(path.basename(c.dir),10)<number);
+    const receipt=call?.submittedPlan;
+    if(call?.role!=='verifier'||!receipt||receipt.candidateId!==state.candidateId||receipt.contractDigest!==request.contractDigest||
+        receipt.environment!==request.environment||receipt.ref!==path.join(call.dir,'plan-artifact.json'))return;
+    const name=path.basename(call.dir);
+    if(!/^\d+-verifier$/.test(name)||path.resolve(call.dir)!==path.join(path.resolve(state.root),'calls',name)||
+        await fs.realpath(call.dir)!==path.join(await fs.realpath(state.root),'calls',name))return;
+    const bytes=await readBoundedArtifact(call.dir,'plan-artifact.json',2*1024*1024);
+    if(createHash('sha256').update(bytes).digest('hex')!==receipt.sha256)throw Error('Submitted verifier draft changed');
+    const plan=JSON.parse(bytes);
+    if(role.endsWith('-checker-review')){
+        const review=calls.find((c:any)=>c.dir===path.join(state.root,'calls',role));
+        const active=state.activity;
+        const reviewing=active?.phase==='checker-review'&&active.call===number;
+        if(!review&&!reviewing)return;
+        const reviewedDigest=review?.reviewPlanDigest??(reviewing?active.reviewPlanDigest:undefined);
+        if(reviewedDigest&&createHash('sha256').update(JSON.stringify(plan)).digest('hex')!==reviewedDigest)return;
+    }
+    try{return {ref:receipt.ref,requirementIds:plan.checks.flatMap((c:any)=>c.requirementIds),issues:planPreflight(plan)};}
+    catch{return;} // A malformed submission still goes through normal worker-side rejection.
+}
+
+/** A timer can diagnose an earlier rejection while the worker is reviewing its replacement. */
+export async function supersededDraftHold(result:LiveResult,state:any){
+    const {request,advice}=result;
+    if(advice.action!=='replan'||request.stage!=='poll')return false;
+    const issues=preflightErrors(state.history?.findLast((h:any)=>h.decision?.kind==='verify'&&h.revision<request.revision&&
+        h.decision.candidateId===state.candidateId)??{});
+    if(!issues.length)return false;
+    const submission=await pollSubmission(request,state);
+    if(!submission||!issues.some(i=>!i.requirementIds?.length||i.requirementIds.some(id=>submission.requirementIds.includes(id))))return false;
+    if(advice.evidenceRefs.some(ref=>ref===submission.ref||ref.startsWith(submission.ref+':')))return false;
+    const current=submission.issues.filter(i=>i.severity==='error');
+    const category=(message:string)=>message.split(': setupFixture.value')[0];
+    return !issues.some(old=>current.some(i=>i.code===old.code&&category(i.message)===category(old.message)));
+
 }
 
 function currentReview(result:LiveResult|undefined,state:any,stage:string):result is LiveResult {
@@ -254,25 +434,44 @@ function currentReplanReceipt(state:any):LiveResult|undefined{
         return r.request.revision===state.revision||(previous?.revision===r.request.revision&&
             typeof previous.result?.error==='string'&&previous.result.error.endsWith(' Evidence: '+r.ref));
     })?.result as LiveResult|undefined;
-    return receipt?.advice.action==='replan'?receipt:undefined;
+    return receipt?.advice.action==='replan'&&receipt.request.stage!=='action:delegate'?receipt:undefined;
 }
 
-/** Persist actionable controller-boundary orders separately from the rotating review window. */
+/** Keep explicit work orders independent of rotating advisory history. */
 export function recordSupervisorOrder(state:any,result:LiveResult){
-    if(!result.ref||!result.request.stage.startsWith('controller')||result.advice.action!=='replan'||
+    if(result.request.stage==='action:delegate'||!result.ref||result.advice.action!=='replan'||
         !state.candidateId||!inLiveScope(result.request,state))return;
     const {owner,observation,verificationRequirementIds}=result.advice;
-    if(observation||owner==='executor'||verificationRequirementIds?.length)state.supervisorOrder=result;
+    if(result.advice.browserRetry||observation||verificationRequirementIds?.length||(result.request.stage.startsWith('controller')&&owner==='executor')){
+        const pending=pendingSupervisorOrder(state);
+        // A scope-only direction adds no replacement operations for an approved probe.
+        if(pending?.advice.browserRetry&&!observation&&owner!=='executor'&&!result.advice.browserRetry&&
+            verificationRequirementIds?.includes(pending.advice.browserRetry.requirementId??pending.advice.target))return;
+        if(observation&&pending?.advice.browserRetry)state.browserRetryAfterObservation=pending;
+        else if(!observation)delete state.browserRetryAfterObservation;
+        state.supervisorOrder=result;
+    }
 }
 
 export function pendingSupervisorOrder(state:any):LiveResult|undefined{
-    const order:LiveResult|undefined=state.supervisorOrder;
-    if(!order||!inLiveScope(order.request,state)||order.request.revision>state.revision)return;
+    const order=outstandingOrder(state,state.supervisorOrder);
+    if(order)return order;
+    if(state.supervisorOrder?.advice.observation)return outstandingOrder(state,state.browserRetryAfterObservation);
+}
+
+function outstandingOrder(state:any,order:LiveResult|undefined):LiveResult|undefined{
+    if(!order||order.request.stage==='action:delegate'||!inLiveScope(order.request,state)||order.request.revision>state.revision)return;
     const ids=order.advice.verificationRequirementIds??[];
     for(const entry of state.history??[]){
         if(entry.revision<order.request.revision)continue;
         if(entry.result?.candidateId&&entry.result.candidateId!==order.request.candidateId)return;
-        if(order.advice.observation&&entry.decision?.authorization?.supervisorRef===order.ref&&entry.result?.state==='OBSERVED')return;
+        if(order.advice.observation&&entry.decision?.authorization?.supervisorRef===order.ref&&
+            entry.result?.purpose==='OBSERVATION'&&['OBSERVED','UNAVAILABLE'].includes(entry.result.state))return;
+        if(order.advice.browserRetry?.entry){
+            if(entry.result?.browserRetryReceipt?.supervisorRef===order.ref)return;
+            continue;
+        }
+        if(order.advice.browserRetry&&!ids.length&&entry.decision?.authorization?.supervisorRef===order.ref&&entry.result?.verificationId)return;
         if(order.advice.observation||!ids.length)continue;
         const report=entry.result;
         if(report?.purpose==='DIAGNOSTIC'&&['DIAGNOSTIC_PASS','DIAGNOSTIC_FAIL'].includes(report.status)&&
@@ -284,14 +483,14 @@ export function pendingSupervisorOrder(state:any):LiveResult|undefined{
     return order;
 }
 
-export function supervisorVerificationDecision(state:any){
+export function supervisorVerificationDecision(state:any):RunDecision|undefined {
     const order=pendingSupervisorOrder(state);
     if(!order||order.advice.observation||order.advice.owner==='executor'||!state.stopConfirmed||state.status!=='RUNNING'||
         state.history?.some((entry:any)=>entry.decision?.authorization?.supervisorRef===order.ref))return;
     const ids=checkedVerificationScope(order.advice.verificationRequirementIds,registeredVerificationIds(state));
-    if(!ids)return;
+    if(!ids&&!(registeredVerificationIds(state).length===1&&order.advice.browserRetry))return;
     return {kind:'verify',origin:'supervisor-authorized-verification',basedOnRevision:state.revision,
-        reason:order.advice.guidance,request:order.advice.nextAction,evidenceRefs:order.advice.evidenceRefs,
+        diagnosticGap:order.advice.expectedObservation,reason:order.advice.guidance,request:order.advice.nextAction+(order.advice.browserRetry?' Reviewed recovery steps: '+JSON.stringify(order.advice.browserRetry):''),evidenceRefs:order.advice.evidenceRefs,
         expectedObservation:order.advice.expectedObservation,candidateId:state.candidateId,verificationId:'',
         session:'fresh',taskView:null,onSuccess:'return',reuseVerificationId:'',verificationRequirementIds:ids,
         authorization:{supervisorRef:order.ref,supervisorRevision:order.request.revision,contractDigest:order.request.contractDigest,environment:order.request.environment}};
@@ -311,7 +510,7 @@ export function currentVerificationDirective(state:any):string[]|undefined{
 }
 
 /** The worker can perform this exact read without another model choosing an equivalent action. */
-export function supervisorObservationDecision(state:any){
+export function supervisorObservationDecision(state:any):Extract<RunDecision,{kind:'observe'}>|undefined {
     const receipt=pendingSupervisorOrder(state)??currentReplanReceipt(state);
     if(!receipt?.advice.observation||!receipt.ref||!state.stopConfirmed||state.status!=='RUNNING'||
         !state.candidateId||!state.acceptanceContract?.digest)return;
@@ -331,10 +530,12 @@ export function liveHandoff(directory:string,heartbeatMs=900000):Handoff {
     return async(state,stage,explicit,signal,deadline,save)=>{
         if(!state.stopConfirmed)throw Error('STOP_UNCONFIRMED before supervised handoff');
         // The owning Supervisor already selected this read. A second consultation can reissue the same hold.
-        if(stage==='action:observe'&&state.pendingDecision?.origin==='supervisor-authorized-observation'){
-            const authorized=supervisorObservationDecision(state);
+        const directedRead=stage==='action:observe'&&state.pendingDecision?.origin==='supervisor-authorized-observation';
+        const directedCheck=stage==='action:verify'&&state.pendingDecision?.origin==='supervisor-authorized-verification';
+        if(directedRead||directedCheck){
+            const authorized=directedRead?supervisorObservationDecision(state):supervisorVerificationDecision(state);
             if(!authorized||JSON.stringify(authorized)!==JSON.stringify(state.pendingDecision))
-                throw Error('Stale Supervisor observation authorization');
+                throw Error('Stale Supervisor work authorization');
             return '';
         }
         // These roles collect or judge evidence for an already authorized operation.
@@ -363,10 +564,14 @@ export function liveHandoff(directory:string,heartbeatMs=900000):Handoff {
             result=state.liveReviews?.findLast(({result:r}:any)=>currentReview(r,state,stage)&&r.advice.action==='replan'&&
                 lastError.endsWith(' Evidence: '+r.ref))?.result;
         }
+        if(stage==='executor'&&!explicit&&state.pendingDecision?.kind==='delegate'){
+            result=state.liveReviews?.findLast(({key,result:r}:any)=>r.request.stage==='action:delegate'&&r.advice.action==='continue'&&
+                r.request.revision===state.revision&&key===delegationKey(r.request,state.pendingDecision.request)&&currentReview(r,state,stage))?.result;
+        }
         if(issue&&!result){
             const request=makeLiveRequest(state,stage,issue);
             // A concrete proposed write after a failure merits its own check, even if the Controller saw the diagnosis.
-            const key=stage==='action:delegate'?issueKey({...request,issue:{...issue,detail:issue.detail+'\n'+(state.pendingDecision?.request??'')}}):issueKey(request);
+            const key=stage==='action:delegate'?delegationKey(request,state.pendingDecision?.request??''):issueKey(request);
             result=state.liveReviews?.findLast((entry:any)=>entry.key===key&&currentReview(entry.result,state,stage)&&
                 (stage!=='role-recovery'||entry.result.request.revision===state.revision))?.result;
             if(!result){
@@ -399,13 +604,12 @@ export function liveHandoff(directory:string,heartbeatMs=900000):Handoff {
         }
         // The common recovery boundary consumes the persisted, scoped decision itself.
         if(stage==='role-recovery')return '';
-        if(stage==='executor'){
-            const delegation=state.liveReviews?.findLast(({result:r}:any)=>r.request.stage==='action:delegate'&&
-                r.request.revision===state.revision&&currentReview(r,state,stage));
-            if(delegation)result=delegation.result;
-        }
         const notice=await optionalLive<LiveResult>(path.join(directory,'live-notice.json'));
-        const recent=currentReview(notice,state,stage)?notice:undefined;
+        let recent=currentReview(notice,state,stage)?notice:undefined;
+        if(recent&&await supersededDraftHold(recent,state)){
+            if(state.lastLiveNotice!==recent.ref){state.lastLiveNotice=recent.ref;await save();}
+            recent=undefined;
+        }
         // A replan holds this proposed operation. A Controller seeing the finding can formulate a new decision.
         if(result?.advice.action==='replan'&&result.request.stage===stage&&!stage.startsWith('controller')&&
             (result.request.revision===state.revision||stage==='action:delegate'||explicit))
@@ -413,6 +617,7 @@ export function liveHandoff(directory:string,heartbeatMs=900000):Handoff {
         const atAction=stage.startsWith('action:')||stage==='executor'||stage==='verifier';
         if(recent&&state.lastLiveNotice!==recent.ref&&(stage.startsWith('controller')||atAction)){
             state.lastLiveNotice=recent.ref;
+            if(recent.request.revision===state.revision)recordSupervisorOrder(state,recent);
             state.liveReviews=[...(state.liveReviews??[]).slice(-15),{key:'poll:'+recent.request.id,result:recent}];
             await save();
             if(recent.advice.action==='replan'&&atAction)

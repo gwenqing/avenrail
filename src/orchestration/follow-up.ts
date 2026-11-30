@@ -1,3 +1,4 @@
+import type {RunDecision} from '../state/run-state.js';
 /** Optional, bounded continuations explicitly chosen by the Controller.
  * They save scheduling round trips; none of them can certify acceptance.
  */
@@ -46,7 +47,7 @@ export function scheduleFollowUp(state:State, d:any, result:any, controllerRevis
   }
   return null;
 }
-export function consumeFollowUp(ticket:FollowUpTicket, state:State, actualCandidateId:string, aborted:boolean) {
+export function consumeFollowUp(ticket:FollowUpTicket, state:State, actualCandidateId:string, aborted:boolean):RunDecision {
   if (aborted || Date.now() >= (state.deadline ?? Infinity) || state.status !== 'RUNNING' || !state.stopConfirmed ||
       ticket.expectedRevision !== state.revision || ticket.contractDigest !== state.acceptanceContract?.digest ||
       ticket.candidateId !== state.candidateId || ticket.candidateId !== actualCandidateId) {

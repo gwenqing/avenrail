@@ -1,3 +1,4 @@
+import type {CoverageRecord} from '../state/run-state.js';
 import {checkConflictReceipt,reviewInputFailure,reviewInputsRead,type ConflictReceipt} from './coverage-recovery.js';
 import {contractCoverage,validateContract,type AcceptanceContract} from './acceptance.js';
 import path from 'node:path';
@@ -36,7 +37,7 @@ export async function priorCoverageContracts(root:string,current:AcceptanceContr
  return ancestors;
 }
 /** Coverage feedback is current only for the exact passing verification it reviewed. */
-export function currentCoverageReview(state:any) {
+export function currentCoverageReview(state:any):CoverageRecord|null {
  const v=state.verification,review=state.lastCoverageReview;
  if(!v||v.status!=='PASS'||!review||!v.verificationId||!v.planDigest||
     v.verificationId!==state.verificationId||v.candidateId!==state.candidateId||

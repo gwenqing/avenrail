@@ -26,7 +26,7 @@ export function contentManifest(files:Record<string,string>){
  return Object.fromEntries(Object.entries(files).map(([name,value])=>[name,value.split(':',1)[0]]));
 }
 
-export async function fileManifest(root:string,sizes?:Record<string,number>):Promise<Record<string,string>>{
+export async function fileManifest(root:string,sizes?:Record<string,number>,capture?:(name:string,bytes:Buffer,mode:number)=>void):Promise<Record<string,string>>{
  const out:Record<string,string>=Object.create(null);
  async function walk(dir:string){
   const entries=await fs.readdir(dir,{withFileTypes:true});
@@ -40,6 +40,7 @@ export async function fileManifest(root:string,sizes?:Record<string,number>):Pro
    try{
     const stat=await handle.stat(),bytes=await handle.readFile();
     out[name]=fileIdentity(bytes,stat.mode);
+    capture?.(name,bytes,stat.mode & 0o777);
     if(sizes)sizes[name]=bytes.length;
    }finally{await handle.close();}
   }

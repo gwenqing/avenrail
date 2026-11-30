@@ -1,7 +1,7 @@
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {atomic} from '../orchestration/run.js';
+import {atomic} from './atomic.js';
 
 export function operatorEvidenceDigests(state:any){
  const automatic=state?.root&&path.join(path.resolve(state.root,'../..'),'supervisors')+path.sep;

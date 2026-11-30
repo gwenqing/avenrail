@@ -1,3 +1,4 @@
+import {stageTestRuntime} from '../fixtures/test-runtime.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {promises as fs} from 'node:fs';
@@ -7,13 +8,16 @@ import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {canonicalRuntime} from '../../src/orchestration/supervisor-runtime.js';
-import {recoverSupervisedWorker} from '../../src/orchestration/supervisor.js';
-import {crashRecoveryReady} from '../../src/orchestration/crash-recovery.js';
 
 test('outer recovery takes the lock after worker and lease-daemon death, cleans a live writer and preserves a long task', {timeout:60000}, async()=>{
     const data=await fs.mkdtemp(path.join(tmpdir(),'avenrail-supervisor-recovery-'));
     const id='fixture',root=path.join(data,'runs',id),work=path.join(data,'workspaces',id);
-    const module=(name:string)=>JSON.stringify(pathToFileURL(path.join(canonicalRuntime,'src',({'workspace':'workspace/workspace','process-scope':'runtime/process-scope','process':'runtime/process'}[name]??name)+'.ts')).href);
+    const runtime=await stageTestRuntime(path.join(data,'runtime'));
+    const {recoverSupervisedWorker}:typeof import('../../src/orchestration/supervisor.js')=
+        await import(pathToFileURL(path.join(runtime,'src/orchestration/supervisor.ts')).href);
+    const {crashRecoveryReady}:typeof import('../../src/orchestration/crash-recovery.js')=
+        await import(pathToFileURL(path.join(runtime,'src/orchestration/crash-recovery.ts')).href);
+    const module=(name:string)=>JSON.stringify(pathToFileURL(path.join(runtime,'src',({'workspace':'workspace/workspace','process-scope':'runtime/process-scope','process':'runtime/process'}[name]??name)+'.ts')).href);
     const script=path.join(data,'owner.mjs'),ready=path.join(data,'ready.json');
     await fs.writeFile(script,`
 import fs from 'node:fs/promises';import path from 'node:path';
@@ -66,8 +70,8 @@ setInterval(()=>{},1000);
         assert.equal(state.originalRequest,'Keep the entire original scope.');
         assert.equal(state.verification,null);assert.equal(state.verificationId,'');
         assert.equal(state.executorSession,undefined);assert.equal(state.pendingDecision,undefined);
-        assert.equal(state.calls[0].status,'INTERRUPTED');assert.equal(state.history[0].result.status,'INTERRUPTED');
-        assert.equal(state.revision,22);assert.equal(state.crashRecoveries.length,1);
+        assert.equal(state.calls[0].status,'INTERRUPTED');const result=state.history[0].result;assert.ok(result && typeof result==='object' && 'status' in result);assert.equal(result.status,'INTERRUPTED');
+        assert.equal(state.revision,22);assert.ok(state.crashRecoveries);assert.equal(state.crashRecoveries.length,1);
         const proof=JSON.parse(await fs.readFile(path.join(metadata.session,'session.json'),'utf8'));
         assert.equal(proof.status,'STOPPED');assert.equal(proof.resources.length,1103);
         assert.ok(proof.resources.every((r:any)=>r.stopConfirmed===true));
@@ -79,7 +83,7 @@ setInterval(()=>{},1000);
         assert.equal(await fs.readFile(path.join(source,'side-effect.txt'),'utf8'),effects);
         assert.equal(JSON.parse(await fs.readFile(state.crashRecoveries[0].rawState,'utf8')).status,'RUNNING');
         const repeated=await recoverSupervisedWorker(data,id);
-        assert.equal(repeated.crashRecoveries.length,1,'Reconciliation must not replay interrupted work');
+        assert.equal(repeated.crashRecoveries?.length,1,'Reconciliation must not replay interrupted work');
     }finally{
         if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await closed;}
         if(metadata)await recoverSupervisedWorker(data,id).catch(()=>{});

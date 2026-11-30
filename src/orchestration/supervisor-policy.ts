@@ -72,20 +72,14 @@ export async function supervisorDiagnosticRoots(runtime:string,attempt:string,da
     return roots;
 }
 
-const protectedFiles=new Set(['src/orchestration/crash-recovery.ts','src/backends/model-output.ts','src/backends/model-connection.ts','src/backends/acp.ts','src/backends/backend.ts','src/agents/role-router.ts','src/agents/role-runner.ts','src/runtime/service-tunnel.ts','src/runtime/service-runner.ts','src/runtime/executables.ts','src/acceptance/acceptance.ts','src/acceptance/coverage.ts','src/acceptance/coverage-recovery.ts','src/acceptance/review-evidence.ts','src/state/run-store.ts','src/workspace/project.ts',
-    'src/acceptance/scope-audit.ts','src/delivery/delivery.ts','src/delivery/review-bundle.ts','src/verification/check-command.ts','src/cli/replay.ts','src/agents/implementation-handoff.ts','src/acceptance/plan-preflight.ts',
-    'src/state/checkpoint.ts','src/backends/codex.ts','src/backends/claude.ts','src/backends/opencode.ts','src/backends/codebuddy.ts','src/runtime/permissions.ts','src/runtime/isolation.ts','src/runtime/command-runner.ts','src/verification/verification-tools.ts',
-    'src/verification/browser-evidence.ts','src/verification/browser-step-preflight.ts','src/verification/failed-paths.ts','src/verification/offline-browser.ts','src/verification/pixel-assertions.ts','src/runtime/offline-browser-launch.sh','src/runtime/playwright-seccomp.json','runtime/offline-browser.Dockerfile',
-    'src/runtime/process.ts','src/runtime/process-scope.ts','src/runtime/process-supervisor.py','src/workspace/workspace.ts',
-    'src/runtime/task-environment.ts','src/agents/native-tools.ts','src/acceptance/plan-artifact.ts','src/acceptance/success-marker.ts','src/delivery/repository-patch.ts','src/runtime/interpreters.ts']);
+export const repairableModules = ['src/orchestration/failure-diagnosis.ts', 'src/orchestration/feedback.ts'] as const;
 
 /** Repairs can change orchestration, while enforcement code and existing tests are fixed. */
 export function runtimeRepairChanges(before:Awaited<ReturnType<typeof fileManifest>>,after:Awaited<ReturnType<typeof fileManifest>>) {
     const changed=[...new Set([...Object.keys(before),...Object.keys(after)])].filter(file=>before[file]!==after[file]);
     if(!changed.length)throw Error('Runtime repair did not change source');
     for(const file of changed){
-        const source=file.startsWith('src/')&&file.endsWith('.ts')&&!protectedFiles.has(file)&&
-            !path.basename(file).startsWith('supervisor');
+        const source=Object.hasOwn(before,file)&&repairableModules.some(allowed=>allowed===file);
         const regression=!before[file]&&/^tests\/integration\/supervisor-regression-[\w-]+\.test\.ts$/.test(file);
         if((!source&&!regression)||!after[file])throw Error('Runtime repair touched protected file: '+file);
     }

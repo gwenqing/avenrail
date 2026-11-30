@@ -8,7 +8,8 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execute} from '../backends/codex.js';
 import {verify,files,profileVersion} from '../verification/web.js';
-export async function atomic(file:string,value:unknown){const handle=await fs.open(file+'.tmp','w',0o600);try{await handle.writeFile(JSON.stringify(value,null,2));await handle.sync();}finally{await handle.close();}await fs.rename(file+'.tmp',file);const parent=await fs.open(path.dirname(file),'r');try{await parent.sync();}finally{await parent.close();}}
+import {atomic} from '../state/atomic.js';
+export {atomic};
 export async function runTask(config:{taskFile:string;profile:string;maxAttempts:number;maxSeconds:number;dataDir?:string;seed?:string;label?:string;authStore?:'ephemeral'}){
  if(!['web-2048','web-counter'].includes(config.profile))throw Error('Unsupported profile');if(!Number.isInteger(config.maxAttempts)||config.maxAttempts<1||config.maxAttempts>3||!Number.isFinite(config.maxSeconds)||config.maxSeconds<=0)throw Error('Invalid budget');
  const task=await fs.readFile(config.taskFile,'utf8'),data=path.resolve(config.dataDir??'runtime-data');

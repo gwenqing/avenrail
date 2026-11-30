@@ -84,7 +84,7 @@ test('an unfinished attempt persists preparation failure, skips its dependent an
         },
     });
     assert.equal(result.kind, 'verification');
-    assert.equal(result.report.status, 'PASS');
+    assert.equal(result.report?.status, 'PASS');
     assert.deepEqual(invoked, ['prepare', 'independent', 'prepare', 'dependent', 'independent']);
     assert.equal(modelPrompts.length, 2, 'the cached failed group must be regenerated');
     assert.match(modelPrompts[1], /PREPARATION_FAILED/);
@@ -105,7 +105,7 @@ test('scoped checks run with prerequisites and separate evidence while full acce
     const state={candidateId,acceptanceContract,revision:1,deadline:Date.now()+60_000,inputManifest:null,
         trustedVerificationEvidence:[],planRecords:[],planEnvironment:'fixture'};
     const metrics=createRuntimeMetrics(undefined);
-    const run=commandRunner({work:root,deadline:()=>state.deadline,signal:stop.signal,onStop:()=>{},logDir:path.join(root,'commands')});
+    const run=commandRunner({work:root,deadline:()=>state.deadline,signal:stop.signal,onStop:()=>{},logDir:path.join(root,'command-logs')});
     const executed:string[][]=[],groups:string[][]=[],requests:string[]=[];
     const submittedPlans:{candidateId:string;contractDigest:string;environment:string;ref:string;sha256:string;intentDigest?:string}[]=[];
     const options={root,work:root,project,productRoot:root,prompt:original,before,state,signal:stop.signal,submittedPlans,
@@ -118,7 +118,7 @@ test('scoped checks run with prerequisites and separate evidence while full acce
             const context=JSON.parse(request.split('Independent runtime context:\n')[1].split('\n')[0]);
             const ids:string[]=context.requirements.map((r:{id:string})=>r.id);
             groups.push(ids);
-            const checks=ids.flatMap(id=>{
+            const checks=ids.flatMap<Record<string,unknown>>(id=>{
                 const argv=[process.execPath,'check.cjs',id==='output'?'wrong':'fixture'];
                 const exercise=check(id,{requirementIds:[id],argv,expectedStdout:'fixture',timeoutMs:6000});
                 return id==='output'?[{...exercise,id:'prepare',phase:'preparation'},{...exercise,dependsOn:['prepare']}]:[exercise];
@@ -150,6 +150,9 @@ test('scoped checks run with prerequisites and separate evidence while full acce
     assert.equal(observation.contractDigest,acceptanceContract.digest);
     assert.equal(observation.candidateId,candidateId);
     assert.equal(observation.planDigest,diagnostic.planDigest);
+    assert.match(path.relative(root,observation.stdoutFile),/^command-logs\/[^/]+\/stdout\.log$/);
+    assert.equal(await fs.readFile(observation.stdoutFile,'utf8'),observation.stdout);
+    assert.equal(await fs.readFile(observation.stderrFile,'utf8'),observation.stderr);
     assert.equal(observation.stdout.trim(),'fixture');
     assert.equal('verificationId' in observation,false);
     const failure=await attempt(['output']);
@@ -209,7 +212,7 @@ test('a confirmed group executes before the next group is planned, with full ins
     const state={candidateId:digest(JSON.stringify(before)),acceptanceContract,revision:1,deadline:Date.now()+30_000,
         inputManifest:null,trustedVerificationEvidence:[],planRecords:[],planEnvironment:'fixture',planGroupSize:1};
     const signal=new AbortController().signal;
-    const run=commandRunner({work:root,deadline:()=>state.deadline,signal,onStop:()=>{},logDir:path.join(root,'commands')});
+    const run=commandRunner({work:root,deadline:()=>state.deadline,signal,onStop:()=>{},logDir:path.join(root,'command-logs')});
     const trace:string[]=[];
     let blockSecond=true;
     const options={root,work:root,project,productRoot:root,prompt:original,before,state,signal,prepared:{platformObservations:[]},
@@ -334,9 +337,24 @@ test('a checker pointing inside a planning snapshot is regenerated before execut
         verificationContext:()=>({}),lastModelWork:()=>project,knownRawRefs:()=>[],
         onStop:()=>{},isStopped:()=>true,metrics:createRuntimeMetrics(undefined),
     });
-    assert.equal(result.report.status,'PASS');
+    assert.equal(result.report?.status,'PASS');
     assert.equal(prompts.length,2);
     assert.match(prompts[1],/uses a planning snapshot path/);
     assert.equal(executed.filter(argv=>argv.includes('-e')&&argv.some(arg=>arg.includes('readFileSync("app.txt")'))).length,1);
     assert.ok(executed.every(argv=>!argv.join(' ').includes(snapshotFile)));
+});
+
+test('retry context distinguishes diagnostic failures at the same assertion using the actual input and receipt', () => {
+    const receipt = {purpose:'DIAGNOSTIC', candidateId, contractDigest:contract.digest, environment:'env', planDigest:'sealed'};
+    function attempt(id:string, key:string, observationId=id) {
+        const binding = {...receipt, diagnosticId:id};
+        const observations = [{action:'press',value:key}, {action:'assertText',selector:'#output',expected:'ready',actual:'waiting',status:'FAIL'}];
+        return {result:{...binding, planRef:'plan', reportRef:'report', observations:[
+            {...binding,diagnosticId:observationId,check:'flow',status:'FAIL',observations}
+        ]}};
+    }
+    const history = [attempt('older','a'),attempt('latest','b'),attempt('foreign','c','different')];
+    const steps = recentFailedSteps(history,candidateId,contract.digest,'env');
+    assert.deepEqual(steps.map(row=>[row.diagnosticId,row.precedingActions[0].value]),[['latest','b'],['older','a']]);
+    assert.deepEqual(recentFailedSteps(history,candidateId,contract.digest,'another environment'),[]);
 });

@@ -19,10 +19,16 @@ test('controller view hides only the synthetic original placeholder and keeps fu
  assert.deepEqual(run,before);
 });
 const contract=mergeContract(undefined,[{id:'R1',text:'Return 2.',sourceQuote:'Return 2.',evidenceKind:'behavior'}],request);
-function state():RunState {
+type ContextFixture=RunState & {
+ id:string;root:string;originalRequest:string;history:object[];deadline:number;decisions:number;workCalls:number;
+ limits:{decisions:number;work:number};taskView:{requirements:typeof contract.requirements;preserve:string[];unknowns:string[];nextWork:string[]};
+ previousErrors?:{at:number;error:string}[];executorBackend?:string;backendChanges?:object[];resumptions?:object[];
+ productVersions?:{id:string;revision:number}[];
+};
+function state():ContextFixture {
  return {id:'fixture',root:'/records/fixture',revision:5,originalRequest:request,candidateId:'candidate',verificationId:'',verification:null,acceptanceContract:structuredClone(contract),stopConfirmed:true,status:'RUNNING',calls:[],history:[],deadline:2000,decisions:5,workCalls:1,limits:{decisions:24,work:12},taskView:{requirements:contract.requirements,preserve:['Do not mutate input'],unknowns:['External API unavailable'],nextWork:[]}};
 }
-function report(s:RunState) {return {candidateId:s.candidateId,verificationId:'v1',contractDigest:s.acceptanceContract!.digest,planDigest:'plan',status:'PASS'};}
+function report(s:RunState):import('../../src/state/run-state.js').VerificationRecord {return {observations:[],candidateId:s.candidateId,verificationId:'v1',contractDigest:s.acceptanceContract!.digest,planDigest:'plan',status:'PASS'};}
 
 test('context keeps original scope, contract, constraints, budget and stop evidence unchanged',()=>{
  const s=state();s.originalRequest=request+'X'.repeat(30000);s.stopConfirmed=false;
@@ -45,7 +51,7 @@ test('context retains all coverage rejections and missing requirements without t
  s.history=[{revision:0,decision:{kind:'finalize'},result:{rejected:rejects}}];
  const v=buildDecisionContext(s,{files:{}},'/facts');
  assert.deepEqual(v.lastCoverageReview!.rejects,rejects);assert.deepEqual(v.historicalIssues[0].rejected,rejects);
- assert.equal(v.lastCoverageReview!.unverified[0].required,true);
+ assert.deepEqual(v.lastCoverageReview!.unverified?.[0],{required:true,text:'Do not drop'});
 });
 test('a new passing verification does not inherit an earlier coverage rejection',()=>{
  const s=state(),old=report(s),coverageRef=old.verificationId+'/coverage.json';
@@ -57,11 +63,11 @@ test('a new passing verification does not inherit an earlier coverage rejection'
  assert.equal(view.lastCoverageReview,null);
  assert.equal(view.historicalIssues[0].verificationId,'v1');
  assert.equal(view.historicalIssues[0].rawRef,coverageRef);
- s.lastCoverageReview={accepted:false,rejects};
+ s.lastCoverageReview=JSON.parse(JSON.stringify({accepted:false,rejects})); // Legacy review without a binding.
  assert.equal(buildDecisionContext(s,{files:{}},'/facts').lastCoverageReview,null);
 });
 test('context preserves native failures and prior runtime errors, not only check failures',()=>{
- const s=state();s.calls=[{status:'BLOCKED',failure:{category:'AUTH'},dir:'/calls/1'}];s.previousErrors=[{at:1,error:'Interrupted'}];
+ const s=state();s.calls=[{role:'executor',work:'/work',stopConfirmed:true,status:'BLOCKED',failure:{category:'AUTH'},dir:'/calls/1'}];s.previousErrors=[{at:1,error:'Interrupted'}];
  const v=buildDecisionContext(s,{files:{}},'/facts');
  assert.ok(v.historicalIssues.some(x=>x.failure?.category==='AUTH'));assert.ok(v.historicalIssues.some(x=>x.type==='previous-runtime-error'));
 });
@@ -81,7 +87,7 @@ test('legacy checkpoint keeps its task requirements visible for explicit migrati
  const v=buildDecisionContext(s,{files:{}},'/facts');assert.deepEqual(v.taskView,s.taskView);assert.equal(v.acceptanceContract,null);
 });
 test('same-candidate plan drafts stay visible without granting acceptance',()=>{
- const s=state();s.calls=[{status:'GENERATED',planDraft:{candidateId:'candidate',status:'UNACCEPTED_DRAFT',path:'/draft'}},{status:'GENERATED',planDraft:{candidateId:'other',path:'/old'}}];
+ const s=state();s.calls=JSON.parse(JSON.stringify([{status:'GENERATED',planDraft:{candidateId:'candidate',status:'UNACCEPTED_DRAFT',path:'/draft'}},{status:'GENERATED',planDraft:{candidateId:'other',path:'/old'}}])); // Legacy drafts have no fragment receipt.
  const v=buildDecisionContext(s,{files:{}},'/facts');assert.equal(v.priorPlanDrafts.length,1);assert.equal(v.priorPlanDrafts[0].status,'UNACCEPTED_DRAFT');assert.equal(v.verification,null);
 });
 test('metrics distinguish observed zero usage from unknown and do not invent cost',async()=>{
@@ -128,7 +134,7 @@ test('starting verification invalidates old PASS without resetting budgets, arti
  assert.equal(s.verification,null);assert.equal(s.verificationId,'');assert.equal(s.deadline,2000);assert.equal(s.decisions,5);assert.equal(s.partial,'/partial');assert.equal(s.history.length,1);
 });
 test('new contract invalidates prior verification and obsolete coverage',()=>{
- const s=state();s.verification=report(s);s.lastCoverageReview={accepted:true};
+ const s=state();s.verification=report(s);s.lastCoverageReview={...coverageIdentity(s.verification),accepted:true};
  const next=mergeContract(s.acceptanceContract,[{id:'R2',text:'Preserve input.',sourceQuote:'Preserve input.',evidenceKind:'behavior'}],request);
  createRunStore('/records',s,async()=>{}).publishContract(next);assert.equal(s.verification,null);assert.equal(s.lastCoverageReview,null);assert.equal(s.acceptanceContract!.version,2);
 });
@@ -151,9 +157,10 @@ test('delivery publication requires current passing binding and confirmed stop',
  assert.throws(()=>store.publishDelivery('/delivery',{}),/unbound/);s.stopConfirmed=true;store.publishDelivery('/delivery',{accepted:true});assert.equal(s.status,'SUCCESS');
 });
 test('recorded calls retain session identity but never infer task success from GENERATED',()=>{
- const s=state(),store=createRunStore('/records',s,async()=>{});store.recordCall('executor',{status:'GENERATED',threadId:'session',stopConfirmed:true});
+ const s=state(),store=createRunStore('/records',s,async()=>{});store.recordCall('executor',{role:'executor',dir:'/calls/1',work:'/work',status:'GENERATED',threadId:'session',stopConfirmed:true});
  assert.equal(s.executorThread,'session');assert.equal(s.status,'RUNNING');assert.equal(s.verification,null);
- store.recordCall('controller',{status:'GENERATED'});assert.equal(s.stopConfirmed,false);
+ store.recordCall('controller',JSON.parse('{"status":"GENERATED"}')); // Older call without stop evidence.
+assert.equal(s.stopConfirmed,false);
 });
 
 // Native switch regression: the resumed Controller mistook historical PASS for completed delivery.
@@ -163,7 +170,7 @@ test('context explains invalidated verification after backend switch without del
  const before=structuredClone(s),view=buildDecisionContext(s,{files:{}},'/facts',0);
  assert.equal(view.verification,null);assert.equal(view.verificationId,'');assert.deepEqual(view.continuity.backendChanges,s.backendChanges);assert.deepEqual(view.continuity.resumptions,s.resumptions);
  assert.equal(view.continuity.executorBackend,'claude');assert.match(view.continuity.verificationPolicy,/Historical PASS reports are not delivery authorization/);
- assert.equal(view.recentHistory[0].result?.status,'PASS');assert.deepEqual(s,before);
+ const result=view.recentHistory[0].result;assert.ok(result && typeof result==='object' && 'status' in result);assert.equal(result.status,'PASS');assert.deepEqual(s,before);
 });
 
 test('resumed controller sees actual runtime source transitions while prior errors remain',()=>{
