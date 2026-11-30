@@ -1,21 +1,44 @@
-# Avenrail
+<div align="center">
 
-**可独立验收的 AI 编程任务执行器**
+<h1>Avenrail</h1>
 
-给 Avenrail 一份需求和一个可选的输入项目。它通过 CLI 协调模型实施变更，在候选源码上执行验收，并把需求、候选版本、检查结果和交付物关联起来。拿到结果的人可以查清每项需求由什么证据支持，也可以在交付后重放检查。
+<p><strong>简体中文</strong> · <a href="README.en.md" lang="en">English</a></p>
 
-[快速开始](#快速开始) · [配置手册](docs/configuration.md) · [架构](docs/architecture.md) · [平台部署](docs/platforms.md) · [开发与测试](docs/development.md)
+<p><strong>让 AI 写代码，把验收证据随源码一起交付。</strong></p>
 
-## 从需求到交付
+<p>一个可以从终端或容器调用的 AI 编程任务执行器。<br/>
+提交需求，选择 Coding CLI，拿到可复核的交付目录。</p>
 
-| 阶段 | Avenrail 做什么 | 你可以核对什么 |
-|---|---|---|
-| 确定范围 | 保存原始需求和输入基线，将任务拆成可追踪的验收要求 | 需求条目及其引用的原文 |
-| 实施 | 协调器委派工作，执行器修改任务工作区，运行器捕获候选源码 | 工作调用、候选编号及相对基线的变更 |
-| 验收 | 按任务执行命令、HTTP 或浏览器检查，并审查语义和需求覆盖 | 绑定该候选的计划、断言、实际观察与失败原因 |
-| 交付 | 核对源码快照、补丁和验收记录，生成可供复核的交付目录 | 候选编号、验证编号、源码、补丁和报告 |
+<p><a href="#快速开始">本机运行</a> · <a href="#docker-中用四个执行器接-deepseek">Docker + DeepSeek</a> · <a href="docs/configuration.md">配置手册</a> · <a href="docs/architecture.md">架构</a></p>
 
-Avenrail 可以在终端运行，也可以由独立部署的 Avenrail Platform 调度容器中的 CLI。监督进度写入 **stderr**，任务最终结果以 **JSON 写入 stdout**。需要验证 Web 应用时，CLI 可以为该任务启动受管服务并执行浏览器检查。[执行端与管理端的边界](docs/decisions/cli-worker-boundary.md)
+</div>
+
+## 一次交付里有什么？
+
+“创建 `routing.txt`，内容恰好为 `ROUTED` 加一个换行符。” 这是一次真实 Docker 任务的需求。打开它的交付目录，可以逐项核对：
+
+```text
+delivery-1-1796047947107/
+├── source/routing.txt         # 实际交付的文件
+├── review.html                # 用浏览器按需求查看验收结果
+├── report.json                # 候选源码和本次验证的编号
+└── review/
+    ├── contract.json          # 从原始需求提取的验收要求
+    ├── plan.json              # 准备如何检查这些要求
+    ├── checks/                # 每项检查的执行记录
+    └── coverage.json          # 哪些证据支持哪项需求
+```
+
+上面只列出与复核有关的文件。在交付目录运行 `od -An -tx1 source/routing.txt`，实际得到 `52 4f 55 54 45 44 0a`。最后一个字节就是需求指定的换行。对于 Web 应用，同一套流程也能启动任务服务，通过 HTTP 或浏览器检查行为，并把观察结果绑定到对应版本的源码。
+
+拿到别人交付的目录也能从报告开始复核。要重跑其中一项检查，先列出检查编号，再用该编号执行：
+
+```sh
+node lib/cli/cli.js replay "$DELIVERY" --list
+node lib/cli/cli.js replay "$DELIVERY" --check "$CHECK_ID" --out ./replay-one
+```
+
+这里的 `DELIVERY` 是交付目录路径，`CHECK_ID` 来自第一条命令的输出。[交付复核指南](docs/configuration.md#review)
 
 ## 快速开始
 
@@ -50,7 +73,7 @@ node lib/cli/cli.js inspect RUN_ID --summary
 
 ## Docker 中用四个执行器接 DeepSeek
 
-在项目根目录执行一次构建，默认镜像包含 Codex CLI、Claude Code、OpenCode 和 CodeBuddy。构建时会以容器用户逐一检查四个执行器的版本。
+在项目根目录执行一次构建，默认镜像包含 Git、Codex CLI、Claude Code、OpenCode 和 CodeBuddy。构建时会以容器用户逐一检查四个执行器的版本。
 
 ```sh
 docker build -t avenrail:four-cli -f runtime/Dockerfile .
@@ -66,7 +89,29 @@ docker run --rm --cap-drop=ALL --security-opt no-new-privileges \
   --prompt '创建 routing.txt，内容恰好为 ROUTED 加一个换行符。'
 ```
 
-该策略让 OpenCode 协调、Codex 实施、Claude Code 验证、CodeBuddy 评审。四者都调用 DeepSeek，无需登录 OpenAI。任务命令默认以容器用户 `node`（UID 1000）运行；交付目录位于挂载的状态目录中。每个角色都可以单独配置 API、模型和备用执行器。[完整策略](examples/mixed-deepseek.json) · [配置与自动选取](docs/configuration.md#routing)
+这条命令会走完整的受监督 `run`。示例策略把五个角色分给四个 CLI，使用同一个 DeepSeek API key：
+
+| 角色 | 首选 CLI | 备用 CLI |
+|---|---|---|
+| 协调 `controller` | OpenCode | — |
+| 实施 `executor` | Codex | CodeBuddy |
+| 验证 `verifier` | Claude Code | — |
+| 评审 `reviewer` | CodeBuddy | Claude Code |
+| 监督 `supervisor` | OpenCode | Codex |
+
+每个绑定可分别指定执行器、模型和 API 连接。示例全部使用 `deepseek-flash`，关闭了独立评审要求；有备用绑定的角色可以按策略切换。要换模型或供应商，编辑对应角色的绑定即可。[完整策略](examples/mixed-deepseek.json) · [路由与切换条件](docs/configuration.md#routing)
+
+## 接入自己的项目
+
+| 目标 | 在 `run` 后使用 | 完成时看哪里 |
+|---|---|---|
+| 为已有仓库产出可验收的变更 | `--repo /absolute/project --task request.md` | 运行器记录输入基线，在任务工作区实施；成功后从 `delivery` 打开交付 |
+| 直接修改当前 Git 工作区 | `--in-place --repo /absolute/project --task request.md` | 生成结束进入 `REVIEW_REQUIRED`，人工核对相对起始状态的补丁 |
+| 在原工作区分角色协作 | 在原地执行参数后加 `--five-roles` | 查看各角色的交接记录和最终补丁 |
+
+任务命令默认使用启动 CLI 的系统用户权限，运行记录标为 `current-user`，无需添加 `--full-access`。容器内默认用户是 `node`（UID 1000），可访问的宿主文件由挂载目录及其权限决定。[原地执行说明](docs/configuration.md#in-place)
+
+接入 CI 或独立部署的 Avenrail Platform 时，订阅 **stderr** 获取监督进度，从 **stdout** 读取最终 JSON。运行器与任务受管服务的生命周期由 CLI 管理。[执行端与管理端的边界](docs/decisions/cli-worker-boundary.md)
 
 ## 按使用场景阅读
 
