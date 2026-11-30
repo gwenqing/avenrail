@@ -1,5 +1,6 @@
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
+import {codexOutput} from '../backends/output.js';
 import {execute} from '../backends/codex.js';
 import type {NativeRequest,NativeResult} from '../backends/types.js';
 import {atomic} from '../state/atomic.js';
@@ -35,10 +36,7 @@ export async function runInPlaceTeam(input:NativeRequest,root:string,identify:()
         const observed=await identify();
         if(role!=='executor'&&observed!==candidate)return {...result,status:'BLOCKED',error:'Working tree changed during read-only review'};
         candidate=observed;
-        const stream=await fs.readFile(path.join(dir,'stdout.jsonl'),'utf8');
-        const messages=stream.trim().split('\n').map(line=>JSON.parse(line))
-            .filter(event=>event.type==='item.completed'&&event.item?.type==='agent_message');
-        const report=messages.at(-1)?.item.text;
+        const report=result.outputMessage??codexOutput(await fs.readFile(path.join(dir,'stdout.jsonl'),'utf8'));
         if(typeof report!=='string'||!report.trim())return {...result,status:'BLOCKED',error:'Missing role report: '+role};
         await fs.writeFile(path.join(dir,'handoff.md'),report);
         history[role]=report.slice(-16000);

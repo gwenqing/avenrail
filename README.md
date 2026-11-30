@@ -48,6 +48,26 @@ node lib/cli/cli.js inspect RUN_ID --summary
 
 查看 `status` 判断整体结果。标准任务的 `SUCCESS` 表示已交付。若任务停在其他状态，先看摘要中的 `phase`、`reason` 与当前验证记录，再决定补充现场信息还是恢复执行。[状态、恢复与退出码](docs/configuration.md#operations)
 
+## Docker 中用四个执行器接 DeepSeek
+
+在项目根目录执行一次构建，默认镜像包含 Codex CLI、Claude Code、OpenCode 和 CodeBuddy。构建时会以容器用户逐一检查四个执行器的版本。
+
+```sh
+docker build -t avenrail:four-cli -f runtime/Dockerfile .
+```
+
+将 `DEEPSEEK_API_KEY` 注入当前 shell，并将 `STATE_DIR` 设为现有、可写的容器任务数据目录的宿主绝对路径。镜像已包含策略示例。下面的命令启动普通受监督任务，会调用真实模型。
+
+```sh
+docker run --rm --cap-drop=ALL --security-opt no-new-privileges \
+  -e DEEPSEEK_API_KEY --mount "type=bind,source=${STATE_DIR:?请设置已有状态目录},target=/state" \
+  avenrail:four-cli run --data-dir /state \
+  --role-policy /opt/avenrail/examples/mixed-deepseek.json \
+  --prompt '创建 routing.txt，内容恰好为 ROUTED 加一个换行符。'
+```
+
+该策略让 OpenCode 协调、Codex 实施、Claude Code 验证、CodeBuddy 评审。四者都调用 DeepSeek，无需登录 OpenAI。任务命令默认以容器用户 `node`（UID 1000）运行；交付目录位于挂载的状态目录中。每个角色都可以单独配置 API、模型和备用执行器。[完整策略](examples/mixed-deepseek.json) · [配置与自动选取](docs/configuration.md#routing)
+
 ## 按使用场景阅读
 
 | 你要做什么 | 入口 |

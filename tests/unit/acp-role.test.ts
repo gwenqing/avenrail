@@ -36,6 +36,10 @@ test('interoperates with an independent NDJSON agent and rejects mismatched sess
                     const reply=await client.request('session/request_permission',{sessionId:params.sessionId,options:[],toolCall:{toolCallId:'fixture'}});
                     assert.equal(reply.outcome.outcome,'cancelled');
                 }
+                await client.notify('session/update',{sessionId:params.sessionId,
+                    update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Reading evidence'}}});
+                await client.notify('session/update',{sessionId:params.sessionId,
+                    update:{sessionUpdate:'tool_call',toolCallId:'read',title:'Read evidence'}});
                 for(const text of ['答','案'])await client.notify('session/update',{sessionId:mode==='wrong-session'?'unrelated':params.sessionId,
                     update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}});
                 return {stopReason:mode==='limit'?'max_tokens':'end_turn'};

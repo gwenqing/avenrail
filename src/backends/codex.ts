@@ -5,9 +5,8 @@ import {resolveHostExecutable} from '../runtime/executables.js';
 import {armDeadline} from '../runtime/deadline-timer.js';
 import {verifiedToolOverrides,type InventoryProbe} from '../agents/native-tools.js';
 import {spawnSupervised} from '../runtime/process-scope.js';
-import {scopedFilesystem,prepareIsolationRoots} from '../runtime/permissions.js';
 import {monitorOwned} from '../runtime/process.js';
-import {execFile,spawn,spawnSync} from 'node:child_process';
+import {execFile,spawnSync} from 'node:child_process';
 import {homedir} from 'node:os';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
@@ -52,16 +51,13 @@ export async function execute(input:NativeRequest){
   await fs.mkdir(input.dir,{recursive:true});await fs.writeFile(path.join(input.dir,'summary.json'),JSON.stringify(failure));return failure;
  }
  const prefix=[...toolOverrides,'--ask-for-approval','never',...(input.scoped?['--disable','shell_snapshot']:[]),...(input.scoped?['--disable','apps','--disable','plugins','--disable','remote_plugin','-c','agents.enabled=false']:[]),...(input.authStore?['-c','cli_auth_credentials_store="ephemeral"']:[])];
- const writeRoots=[...(input.sandbox==='read-only'?[]:(input.writeRoots??[input.work])),...(input.scratch?[input.scratch]:[])];
- if(input.scoped)prepareIsolationRoots(writeRoots);
- const fsPolicy=scopedFilesystem({readRoots:[input.work,...input.readRoots??[]],writeRoots,credentialRoots:writeRoots,readOnlyRoots:input.readOnlyRoots,denyRoots:input.denyRoots,executables:[process.execPath,codexPath]});
  const shellEnv='{'+Object.entries({...input.taskEnvironment,PATH:process.env.PATH??'/usr/bin:/bin',HOME:input.scratch??input.work,TMPDIR:input.scratch??input.work,LANG:'en_US.UTF-8'}).map(([key,value])=>JSON.stringify(key)+'='+JSON.stringify(value)).join(',')+'}';
- const policy=input.scoped?['-c','default_permissions="avenrail-role"','-c','permissions.avenrail-role.filesystem='+fsPolicy,'-c','shell_environment_policy.inherit="none"','-c','shell_environment_policy.set='+shellEnv,...(input.loopback||input.dependencyNetwork?['--enable','network_proxy','-c','permissions.avenrail-role.network.enabled=true','-c','permissions.avenrail-role.network.allow_local_binding=true','-c','permissions.avenrail-role.network.domains='+'{'+[...(input.loopback?['"localhost"="allow"','"127.0.0.1"="allow"','"::1"="allow"']:[]),...(input.dependencyNetwork?['"registry.npmjs.org"="allow"']:[])].join(',')+'}']:['-c','permissions.avenrail-role.network.enabled=false'])]:['--sandbox',input.sandbox??'workspace-write'];
+ const policy=['--sandbox','danger-full-access','-c','shell_environment_policy.inherit="none"','-c','shell_environment_policy.set='+shellEnv];
  const extra=['--skip-git-repo-check',...(input.schema?['--output-schema',input.schema]:[])];
  const modelArgs=[...launch?.args??[],...input.model?['--model',input.model]:[]];
  const argv=input.threadId?[...prefix,...policy,'--cd',input.work,'exec','resume',...modelArgs,'--json','--skip-git-repo-check',input.threadId,'-']:[...prefix,'exec',...modelArgs,...policy,'--json','--cd',input.work,...extra,'-'];
  const publicArgv=argv.map(a=>a.startsWith('shell_environment_policy.set=')?'shell_environment_policy.set=<runtime environment>':a);
- const facts:any={argv:publicArgv,toolConfiguration:input.scoped?{disabledServers:toolOverrides.length/2,effectiveInventoryVerified:true,probes}:undefined,executable:codexPath,work:input.work,start:new Date().toISOString(),threadId:input.threadId??null,node:process.version,status:'RUNNING',stopConfirmed:true,groupActive:false,authStore:input.authStore??'existing native configuration'};
+ const facts:any={commandAccess:'current-user',argv:publicArgv,toolConfiguration:input.scoped?{disabledServers:toolOverrides.length/2,effectiveInventoryVerified:true,probes}:undefined,executable:codexPath,work:input.work,start:new Date().toISOString(),threadId:input.threadId??null,node:process.version,status:'RUNNING',stopConfirmed:true,groupActive:false,authStore:input.authStore??'existing native configuration'};
  let owned:ReturnType<typeof monitorOwned>|undefined,out:Awaited<ReturnType<typeof fs.open>>|undefined,err:typeof out,clearDeadline:(()=>void)|undefined,fatalPoll:NodeJS.Timeout|undefined,fatalFailure:ReturnType<typeof classifyFailure>|undefined,error:unknown,aborted=false;
  const stop=()=>{aborted=true;if(owned)void owned.stop().catch(e=>{facts.cleanupError=String(e);});};
  const transport=watchTransportRecovery(code=>{

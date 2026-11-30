@@ -30,7 +30,7 @@ export async function discoverInterpreters(input:{work:string;project:string;log
  const run=commandRunner({work:input.work,logDir:input.logDir,deadline:()=>input.deadline,signal:input.signal,onStop:input.onStop});
  const result=await run({argv:[process.execPath,'-e',discover,JSON.stringify([input.managedPython?{}:probes,input.managedPython?'.runtime/venv/bin/python':null,[input.work,input.inputRepository]])],
   cwd:input.project,network:'none',timeoutMs:35000});
- if(result.timedOut||result.exit.code!==0)throw Error('Interpreter discovery failed in the verification sandbox. Evidence: '+result.stderrFile);
+ if(result.timedOut||result.exit.code!==0)throw Error('Interpreter discovery failed in the verification workspace. Evidence: '+result.stderrFile);
  return JSON.parse(result.stdout);
 }
 

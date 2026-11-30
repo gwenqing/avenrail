@@ -21,7 +21,7 @@ export const openCodeVersion='1.19.6';
 export function openCodePath(){return resolveHostExecutable('opencode',process.env.AVENRAIL_OPENCODE_PATH);}
 
 export async function executeOpenCode(input:NativeRequest,backend:'opencode'|'codebuddy'='opencode'):Promise<NativeResult>{
-    const result:NativeResult={backend,work:input.work,status:'BLOCKED',stopConfirmed:true,transport:backend==='codebuddy'?'headless':'acp'};
+    const result:NativeResult={backend,commandAccess:'current-user',work:input.work,status:'BLOCKED',stopConfirmed:true,transport:backend==='codebuddy'?'headless':'acp'};
     let home:string|undefined,broker:Awaited<ReturnType<typeof openToolBroker>>|undefined;
     let owned:ReturnType<typeof monitorOwned>|undefined;
     const controller=new AbortController(),signal=AbortSignal.any([input.signal,controller.signal]);

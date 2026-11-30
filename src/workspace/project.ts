@@ -50,10 +50,15 @@ export async function fileManifest(root:string,sizes?:Record<string,number>,capt
 }
 async function gitMetadata(root:string){
  try{await fs.lstat(path.join(root,'.git'));}catch{return {head:null,gitStatus:null,metadataStatus:'NO_GIT'};}
- const metadataRoots:string[]=[]; // Git pointers are untrusted data and cannot expand read authorization.
  const scratch=await fs.mkdtemp(path.join(tmpdir(),'avenrail-git-metadata-'));const deadline=Date.now()+10000;const observations=[];let stopped=true;
- try{const run=commandRunner({work:scratch,readRoots:[root,...metadataRoots],deadline:()=>deadline,signal:new AbortController().signal,onStop:v=>{stopped=v;}});const prefix=['--no-optional-locks','-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null','-C',root];
- const head=await run({argv:['git',...prefix,'rev-parse','HEAD'],cwd:scratch,timeoutMs:5000});observations.push(head);const status=await run({argv:['git',...prefix,'status','--porcelain=v1','--untracked-files=all'],cwd:scratch,timeoutMs:5000});observations.push(status);
+ try{const run=commandRunner({work:scratch,readRoots:[root],deadline:()=>deadline,signal:new AbortController().signal,onStop:v=>{stopped=v;}});const prefix=['--no-optional-locks','-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null','-C',root];
+ // Collect repository metadata without executing user-configured filter programs.
+ const filters=await run({argv:['git',...prefix,'config','--null','--name-only','--get-regexp','^filter\\..*\\.(clean|process|required)$'],cwd:scratch,timeoutMs:5000});
+ observations.push(filters);
+ if(filters.exit.code!==0 && filters.exit.code!==1)return {head:null,gitStatus:null,metadataStatus:'ERROR',metadataObservations:observations};
+ const overrides=filters.stdout.split('\0').filter(Boolean).flatMap((name:string)=>['-c',name+(name.endsWith('.required')?'=false':'=')]);
+ const head=await run({argv:['git',...prefix,'rev-parse','HEAD'],cwd:scratch,timeoutMs:5000});observations.push(head);
+ const status=await run({argv:['git',...prefix,...overrides,'status','--porcelain=v1','--untracked-files=all'],cwd:scratch,timeoutMs:5000});observations.push(status);
  return {head:head.exit.code===0?head.stdout.trim():null,gitStatus:status.exit.code===0?status.stdout:null,metadataStatus:head.exit.code===0&&status.exit.code===0?'OBSERVED':'ERROR',metadataObservations:observations};
  }finally{if(stopped)await fs.rm(scratch,{recursive:true,force:true});}
 }

@@ -42,7 +42,7 @@ export async function prepareDeliveryArtifacts(input: {
         await fs.mkdir(preparation);
         await copy(path.join(root, 'candidates', state.candidateId, 'source'), path.join(preparation, 'source'));
         const snapshotFiles = await manifest(path.join(preparation, 'source'));
-        const platformObservations: any[] = [{ check: 'candidate-source-integrity', method: 'platform', status: sameFiles(currentFiles, snapshotFiles) ? 'PASS' : 'FAIL', candidateId: state.candidateId, actualFiles: snapshotFiles }, { check: 'access-boundary', method: 'platform', status: state.accessEvidence?.outsideReadDenied && state.accessEvidence?.outsideWriteDenied ? 'PASS' : 'ERROR', actual: state.accessEvidence, rawRef: state.accessEvidence?.probeRef }];
+        const platformObservations: any[] = [{ check: 'candidate-source-integrity', method: 'platform', status: sameFiles(currentFiles, snapshotFiles) ? 'PASS' : 'FAIL', candidateId: state.candidateId, actualFiles: snapshotFiles }, { check: 'execution-permissions', method: 'platform', status: state.accessEvidence?.method==='current-user' ? 'PASS' : 'ERROR', actual: state.accessEvidence }];
         if (state.baselineObservations?.length)
             platformObservations.push({ check: 'baseline-observation', method: 'platform', status: 'PASS', meaning: 'Actual initial commands were observed before any delegate. This does not assert that baseline tests passed.', actual: state.baselineObservations, rawRef: path.join(root, 'baseline-observations.json') });
         if (state.repo) {

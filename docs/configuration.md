@@ -57,6 +57,30 @@ node lib/cli/cli.js run --task examples/sum.md --role-policy ./role-policy.json
 | `reviewer` | 审查需求覆盖、范围、候选就绪情况及检查器。 |
 | `supervisor` | 监督器的默认绑定。可额外设置 `supervisor-diagnosis`、`supervisor-repair`、`supervisor-review`，分别覆盖诊断、修复和修复复核。 |
 
+### 四个执行器共用 DeepSeek
+
+仓库的 [mixed-deepseek.json](../examples/mixed-deepseek.json) 是可直接传给 `--role-policy` 的完整策略。已在 Docker 普通受监督任务中验证以下分工。配置的模型均为 `deepseek-flash`，连接使用同一个 `DEEPSEEK_API_KEY`。
+
+| 角色 | 该策略中的绑定顺序 | 实际职责 |
+|---|---|---|
+| 协调 | OpenCode | 决定下一步动作 |
+| 实施 | Codex → CodeBuddy | 修改任务工作区 |
+| 验证 | Claude Code | 生成独立验收计划，由 CLI 对候选执行检查 |
+| 评审 | CodeBuddy → Claude Code | 审查范围、候选就绪情况和验收覆盖 |
+| 监督 | OpenCode → Codex | 监督调用需要 `runtime-diagnostics`；本例中 OpenCode 缺少该授权，发生监督模型调用时路由选择 Codex。修复复核单独绑定 Claude Code |
+
+本机已安装四个后端时，在项目根目录运行：
+
+```sh
+node lib/cli/cli.js run --task examples/sum.md --role-policy examples/mixed-deepseek.json
+```
+
+用 `runtime/Dockerfile` 构建一次即可安装全部四个执行器。Docker 使用镜像内路径 `/opt/avenrail/examples/mixed-deepseek.json` 和 `--data-dir /state`。自定义策略可只读挂载，再将容器内路径传给 `--role-policy`。[Docker 构建与运行](../README.md#docker-中用四个执行器接-deepseek)
+
+所有绑定都使用 DeepSeek 时，将 `independentReview` 和 `independentRepairReview` 设为 `false`。这两项控制跨后端、跨提供方的独立性要求。验证角色仍执行候选验收，评审角色仍核对覆盖，交付仍需通过两者。运行时先按顺序筛选符合条件的绑定；一次成功运行可能没有主动改派。查看各次调用的 `route.json` 可核对实际绑定，`routeChanges` 记录显式切换。
+
+### 使用不同提供方进行独立复核
+
 下面的完整策略假设任务无需业务环境变量，Codex 和 Claude 均已配置。实施交给 Claude，验收和复核交给 Codex。监督修复使用 Codex，修复复核独立使用 Claude。示例省略模型 ID 以便使用已配置的默认模型。要单独指定某个角色，例如将实施绑定改成 `{"backend":"claude","model":"sonnet"}`（前提是该账号支持此模型）。
 
 ```json
@@ -119,6 +143,14 @@ Supervisor 三个子角色可选择各自已配置的覆盖项，没有覆盖项
 ```
 
 对应角色可写成 `{"backend":"opencode","model":"deepseek-flash","connection":"ds"}`，同时在 `allow.opencode` 中声明所需范围。填写真实的提供方标识，独立复核会核对此值。URL 使用 HTTPS；回环地址可使用 HTTP。URL 中禁止附带凭据、查询参数或片段。Codex 自定义连接要求 Responses API，Claude 连接需兼容其原生客户端。
+
+每个绑定分别填写 `backend`、`connection` 和 `model`。不同角色可使用不同密钥环境变量，同一个执行器在两个角色中也可选不同模型。模型 ID 由对应 API 提供方决定。以下是四后端示例中的连接地址。
+
+| 执行器 | DeepSeek 的 `baseUrl` | 自定义 API 的要求 |
+|---|---|---|
+| Codex CLI | `https://api.deepseek.com` | 兼容 Responses API；使用显式 API 连接即可运行，无需 OpenAI 登录 |
+| Claude Code | `https://api.deepseek.com/anthropic` | 兼容 Anthropic API |
+| OpenCode、CodeBuddy | `https://api.deepseek.com/v1` | 当前适配器接受 DeepSeek 根地址及其 `/v1` 地址 |
 
 仅需一种后端时，可直接运行下面的命令。先通过已有凭据管理方式将 `DEEPSEEK_API_KEY` 注入启动进程。
 
@@ -218,7 +250,7 @@ node lib/cli/cli.js resume RUN_ID --additional-seconds 600
 
 | 启动进程变量 | 作用 |
 |---|---|
-| `AVENRAIL_CODEX_PATH` | 指向 Codex 可执行文件，用于原生后端和相关隔离操作。 |
+| `AVENRAIL_CODEX_PATH` | 指向 Codex 可执行文件，用于 Codex 执行器。 |
 | `AVENRAIL_CLAUDE_PATH` | 指向 Claude Code。当前适配器要求可识别的稳定版本 ≥ 2.1.248。 |
 | `AVENRAIL_OPENCODE_PATH`、`AVENRAIL_CODEBUDDY_PATH` | 分别指定 OpenCode 和 CodeBuddy 可执行文件；版本要求见[模型连接](#connections)。 |
 | `AVENRAIL_PYTHON_PATH` | 进程所有权管理器使用的 Python 3，默认命令为 `python3`。 |
@@ -258,7 +290,7 @@ Supervisor 在 Controller 下发写任务前核对实施目标，在角色交接
 
 同一次工作进程中，连续三次实施、验证或交付动作因同一结构缺口失败，会触发监督诊断，即使期间候选内容发生变化；普通只读检查不会重置该计数。恢复时不重复累计之前的失败。运行时修复最多尝试三次，每次都需独立复核、编译和完整基线测试；失败详情传给下一次修复。三次未通过则以 `NEEDS_ATTENTION / repair-exhausted` 退出并保留证据，`--unlimited` 不取消这项保护。
 
-权限按角色限制读写目录与网络。命令验收、HTTP/browser 服务、依赖安装有独立边界。`--install-dependencies` 允许依赖准备步骤按锁文件联网补齐缓存。npm 默认使用离线模式，启用下载后优先使用缓存并允许访问 npm registry。项目根目录或 `backend/` 中的 `uv.lock` 由 CLI 用 uv 锁定安装到 `project/.runtime/venv`，先查任务离线缓存，缺失时只在专门的安装命令里访问 PyPI 和文件域名。需要指定已安装 Python 时，在启动 CLI 的环境中设置 `AVENRAIL_UV_PYTHON` 为解释器绝对路径。安装不会下载解释器或构建源码依赖。`<数据目录>/workspaces/<运行编号>/dependency-cache/uv` 是任务的 uv 缓存。项目虚拟环境不进入候选快照。
+任务命令使用启动 CLI 的系统用户权限（`current-user`）。角色策略中的 `allow` 决定哪些绑定能接收对应数据。宿主用户权限或容器挂载与网络配置决定命令实际可访问的资源。受管服务继续核对监听进程归属并在验收结束时清理。`--install-dependencies` 允许依赖准备步骤按锁文件联网补齐缓存。npm 默认使用离线模式，启用下载后优先使用缓存并允许访问 npm registry。项目根目录或 `backend/` 中的 `uv.lock` 由 CLI 用 uv 锁定安装到 `project/.runtime/venv`，先查任务离线缓存，启用下载且缓存缺失时由安装命令从 PyPI 获取锁定的软件包。需要指定已安装 Python 时，在启动 CLI 的环境中设置 `AVENRAIL_UV_PYTHON` 为解释器绝对路径。安装不会下载解释器或构建源码依赖。`<数据目录>/workspaces/<运行编号>/dependency-cache/uv` 是任务的 uv 缓存。项目虚拟环境不进入候选快照。
 
 任务停稳后，`resume <运行编号> --data-dir <原目录> --use-installed-runtime` 可显式使用当前安装的 CLI。默认恢复继续使用该任务已批准的运行副本。切换会保留原运行编号、候选和修复记录。
 
@@ -266,7 +298,17 @@ Supervisor 在 Controller 下发写任务前核对实施目标，在角色交接
 
 ## 7. 本地项目原地执行
 
-`run --in-place --repo /absolute/git-root --task /absolute/git-root/task.md` 以项目根目录为执行器 cwd，复用已安装的依赖。可用 `--write-dir frontend` 缩小写入范围，`--service-url http://127.0.0.1:3000` 指定已有本机服务，`--model` 和 `--max-seconds` 控制 Codex 执行器。只在明确允许修改该工作区时使用。
+`run --in-place --repo /absolute/git-root --task /absolute/git-root/task.md` 以项目根目录为执行器 cwd，复用已安装的依赖。可用 `--write-dir frontend` 指定任务允许修改的目录（由执行器遵守），`--service-url http://127.0.0.1:3000` 指定已有本机服务，`--executor` 选择执行器，`--model` 和 `--max-seconds` 设置模型和时限。只在明确允许修改该工作区时使用。
+
+普通、原地及五角色任务默认以启动 CLI 的系统用户权限执行工具命令，运行记录标记为 `current-user`。命令可访问该用户可访问的文件和网络。原地任务会记录基线、候选和补丁，完成后进入人工复核。使用 DeepSeek 时，通过启动进程的环境注入密钥。
+
+```sh
+node lib/cli/cli.js run --in-place --executor claude \
+  --repo /absolute/git-root --task /absolute/git-root/task.md \
+  --model deepseek-flash --api-base-url https://api.deepseek.com/anthropic \
+  --api-key-env DEEPSEEK_API_KEY
+```
+
 
 同一仓库通过进程管理器互斥执行。任务在数据目录的 runs/local-编号 下保存需求、开始和结束时的 Git 可见源码、命令调用记录及相对开始状态的 change.patch。已有暂存和未暂存修改按当前文件内容进入基线。整个执行期间避免同时编辑相同文件，期间其他编辑也会出现在差异中。使用 inspect 编号查看运行状态。生成结束为 REVIEW_REQUIRED（退出码 2），独立验收与正式交付仍使用标准任务流程。中断后保留现场，复核现有差异后可发起新任务。
 
@@ -280,7 +322,7 @@ Supervisor 在 Controller 下发写任务前核对实施目标，在角色交接
 
 对已有服务进行单独的视觉复核，可执行 `capture --service-url URL --plan FILE --out NEW_DIR`，计划格式与原地任务相同。需要登录时，由操作者通过应用的正常登录流程取得本次会话，然后用管道传入 `--session-stdin`。输入为包含 origin 和 Playwright cookies 数组的 JSON，origin 必须与服务一致，Cookie 域名必须匹配。请使用内存管道传递会话。截图进程仅执行同源读取，并在输出目录记录视口、最终地址、主标题、水平溢出及 PNG。
 
-原目录五角色执行可在上述 run --in-place 命令中添加 --five-roles。监督、协调、实施、验证和评审共享总时限与项目路径，依次启动独立模型会话，只有实施角色可写项目。每次调用在运行目录 calls/ 中记录角色、模型、原始输出和交接报告。监督检查验证和评审意见后要求继续修正或交给人工评审。HANDOFF 保留 REVIEW_REQUIRED 状态。
+原目录五角色执行可在上述 run --in-place 命令中添加 --five-roles。监督、协调、实施、验证和评审共享总时限与项目路径，依次启动独立模型会话，只有实施角色负责编辑项目，其余角色结束时检查工作树是否变化。每次调用在运行目录 calls/ 中记录角色、模型、原始输出和交接报告。监督检查验证和评审意见后要求继续修正或交给人工评审。HANDOFF 保留 REVIEW_REQUIRED 状态。
 
 
 原地模式要求 `--repo` 是独立 Git 仓库的顶层目录，与 Avenrail 安装目录分离；任务文件须位于该项目内，数据目录与项目目录不可相互包含。`--write-dir` 默认是仓库根目录，指定子目录时该目录须已存在。`--max-seconds` 默认 1200，须为正整数。可接受的带值参数为 `--repo`、`--task`、`--data-dir`、`--write-dir`、`--service-url`、`--model`、`--max-seconds`。

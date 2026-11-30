@@ -2,7 +2,7 @@ import {writeModelOutput} from './model-output.js';
 import {modelLaunch} from './model-connection.js';
 import {armDeadline} from '../runtime/deadline-timer.js';
 import {promises as fs} from 'node:fs';
-import {spawn,spawnSync} from 'node:child_process';
+import {spawnSync} from 'node:child_process';
 import path from 'node:path';
 import {monitorOwned} from '../runtime/process.js';
 import {spawnSupervised} from '../runtime/process-scope.js';
@@ -76,7 +76,7 @@ export async function executeClaude(input:NativeRequest, dependencies:{executabl
       model:input.model,schema:schema??'{"type":"object"}',threadId:input.threadId??'00000000-0000-4000-8000-000000000001'}),'--help'],
       {cwd:input.work,encoding:'utf8',input:'',timeout:Math.max(1,Math.min(5000,input.deadline-Date.now())),maxBuffer:1024*1024});
     if(probe.error||probe.status!==0)throw Error('Claude CLI rejected required restricted/tool/schema arguments during no-model preflight');
-    facts.argv=argv;facts.executable=executable;facts.isolation='Avenrail broker / codex-native-v1';
+    facts.argv=argv;facts.executable=executable;facts.isolation='Avenrail broker / current-user';
     await fs.writeFile(path.join(input.dir,'intent.json'),JSON.stringify(facts,null,2));
     stdout=await fs.open(path.join(input.dir,'stdout.jsonl'),'wx');stderr=await fs.open(path.join(input.dir,'stderr.log'),'wx');
     input.signal.throwIfAborted();if(Date.now()>=input.deadline)throw Error('Role deadline reached');

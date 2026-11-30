@@ -2,11 +2,13 @@ import {execFileSync,spawnSync} from 'node:child_process';
 import {promises as fs} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import path from 'node:path';
+import {getBackend} from '../backends/backend.js';
+import {modelConnection} from '../backends/model-connection.js';
 import {runInPlaceTeam} from './in-place-team.js';
 import type {NativeRequest} from '../backends/types.js';
 import {execute} from '../backends/codex.js';
 import {captureInPlaceBrowser} from '../verification/in-place-browser.js';
-import {modelId} from '../backends/types.js';
+import {backendId,modelId} from '../backends/types.js';
 import {atomic} from '../state/atomic.js';
 import {inProcessScope} from '../runtime/process-scope.js';
 import {acquireLease,assertControlLocation} from '../workspace/workspace.js';
@@ -48,11 +50,15 @@ export async function runInPlace(args:string[],data:string,productRoot:string){
     const options=new Map<string,string>();
     for(let i=0;i<args.length;i++){
         const key=args[i];
-        if(key==='--in-place'||key==='--five-roles')continue;
-        if(!['--repo','--task','--data-dir','--write-dir','--service-url','--model','--max-seconds'].includes(key)
+        if(key==='--in-place'||key==='--five-roles'||key==='--full-access')continue;
+        if(!['--repo','--task','--data-dir','--write-dir','--service-url','--model','--max-seconds','--executor','--api-base-url','--api-key-env'].includes(key)
           ||options.has(key)||!args[i+1]||args[i+1].startsWith('--'))throw Error('Unsupported or incomplete in-place option: '+key);
         options.set(key,args[++i]);
     }
+    const executor=backendId(options.get('--executor')??'codex');
+    const baseUrl=options.get('--api-base-url'),apiKeyEnv=options.get('--api-key-env');
+    if(Boolean(baseUrl)!==Boolean(apiKeyEnv))throw Error('Supply both model connection options');
+    const connection=baseUrl?modelConnection({provider:'custom',baseUrl,apiKeyEnv}):undefined;
     if(!options.has('--repo')||!options.has('--task'))throw Error('In-place execution requires --repo and --task');
     const repo=await fs.realpath(options.get('--repo')!),task=await fs.realpath(options.get('--task')!);
     const writeDir=await fs.realpath(path.resolve(repo,options.get('--write-dir')??'.'));
@@ -80,7 +86,7 @@ export async function runInPlace(args:string[],data:string,productRoot:string){
     let repoLease:Awaited<ReturnType<typeof acquireLease>>|undefined;
     let stopped=true;
     const abort=new AbortController(),cancel=()=>abort.abort();
-    const state={id,mode:'in-place',workflow:args.includes('--five-roles')?'five-roles':'single-executor',root,repo,writeDir,service,ownerPid:process.pid,startedAt:Date.now(),
+    const state={id,mode:'in-place',executor,commandAccess:'current-user',workflow:args.includes('--five-roles')?'five-roles':'single-executor',root,repo,writeDir,service,ownerPid:process.pid,startedAt:Date.now(),
         status:'STARTING',taskHash:digest(prompt),baselineId:'',candidateId:'',browserCapture:undefined as string|undefined,browserError:undefined as string|undefined,stopConfirmed:false,error:''};
     const save=async()=>{await atomic(path.join(root,'run.json'),state);process.stderr.write(JSON.stringify({runId:id,status:state.status,work:repo})+'\n');};
     try{
@@ -92,22 +98,15 @@ export async function runInPlace(args:string[],data:string,productRoot:string){
         state.baselineId=await snapshot(repo,path.join(root,'baseline'));
         const scratch=path.join(root,'scratch');
         await fs.mkdir(scratch);
-        const ignored=git(repo,'ls-files','-oi','--exclude-standard','--directory','-z').split('\0').filter(Boolean);
-        const names=git(repo,'ls-files','-co','--exclude-standard','-z').split('\0').filter(Boolean);
-        const dependency=(name:string)=>name.split('/').includes('node_modules');
-        const generated=(name:string)=>/(^|\/)\.next[^/]*\/$|(^|\/)next-env\.d\.ts$/.test(name);
-        const readOnlyRoots=ignored.filter(name=>dependency(name)||generated(name)).map(name=>path.join(repo,name));
-        const denyRoots=[gitDir,path.join(repo,'.git'),task,path.join(repo,'.runtime'),
-          ...names.filter(sensitive).map(name=>path.join(repo,name)),
-          ...ignored.filter(name=>!dependency(name)&&!generated(name)&&!name.endsWith('.tsbuildinfo')).map(name=>path.join(repo,name))];
         state.status='RUNNING';await save();
         stopped=false;
-        const request:NativeRequest={work:repo,dir:path.join(root,'executor'),scoped:true,
-            writeRoots:[writeDir],readOnlyRoots,denyRoots,scratch,signal:abort.signal,deadline:state.startedAt+seconds*1000,
+        const request:NativeRequest={connection,sandbox:'workspace-write',work:repo,dir:path.join(root,'executor'),scoped:true,
+            scratch,signal:abort.signal,deadline:state.startedAt+seconds*1000,
             taskEnvironment:service?{AVENRAIL_BROWSER_PLAN:path.join(scratch,'browser-plan.json')}:undefined,
             loopback:Boolean(service),model:model==='default'?undefined:model,
-            prompt:'Implement the following task directly in the current dirty working tree. Preserve all prior edits. Never reset, stash, clean or commit. Use the installed dependencies. Do not install packages, start or stop services, or change data. Record checks, failures and evidence. '+(service?'Use the existing service '+service+'. For browser screenshots, write a JSON array to $AVENRAIL_BROWSER_PLAN before returning. The CLI launches managed Playwright after you stop. Each entry has path (service-relative), viewport (desktop or mobile), optional theme (light or dark) and optional visibleText to wait for. Maximum 12 entries. It uses fresh anonymous contexts. Report additional interactive or authenticated checks separately. ':'')+'\n\n'+prompt};
-        const result=await inProcessScope(repoLease.scope,()=>args.includes('--five-roles')?runInPlaceTeam(request,root,()=>snapshot(repo)):execute(request));
+            prompt:'Keep project edits within '+JSON.stringify(writeDir)+'. Implement the following task directly in the current dirty working tree. Preserve all prior edits. Never reset, stash, clean or commit. Use the installed dependencies. Do not install packages, start or stop services, or change data. Record checks, failures and evidence. '+(service?'Use the existing service '+service+'. For browser screenshots, write a JSON array to $AVENRAIL_BROWSER_PLAN before returning. The CLI launches managed Playwright after you stop. Each entry has path (service-relative), viewport (desktop or mobile), optional theme (light or dark) and optional visibleText to wait for. Maximum 12 entries. It uses fresh anonymous contexts. Report additional interactive or authenticated checks separately. ':'')+'\n\n'+prompt};
+        const run=executor==='codex'?execute:getBackend(executor).execute;
+        const result=await inProcessScope(repoLease.scope,()=>args.includes('--five-roles')?runInPlaceTeam(request,root,()=>snapshot(repo),run):run(request));
         stopped=result.stopConfirmed;
         state.status=result.status==='GENERATED'?'REVIEW_REQUIRED':result.status;
         state.error=String(result.error||result.failure?.necessaryCondition||'');

@@ -6,6 +6,7 @@ import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {commandRunner} from '../../src/runtime/command-runner.js';
 
+import {codexIsolation} from '../../src/runtime/isolation.js';
 const output=path.resolve(process.argv[2]??'runtime-data/isolation-native-'+Date.now());
 await fs.mkdir(output,{recursive:true});
 const root=await fs.mkdtemp(joinTempPath(platformTmpdir(),'avenrail-isolation-regression-'));
@@ -18,7 +19,7 @@ await fs.writeFile(path.join(project,'.env'),'DUMMY_SECRET');
 await fs.mkdir(path.join(project,'.aws'));await fs.writeFile(path.join(project,'.aws','credentials'),'DUMMY_CREDENTIAL');
 const results:any[]=[];let stopped=true;
 const run=async(name:string,cwd:string,writeRoots:string[],readRoots:string[],denyRoots:string[],source:string)=>{
- const runner=commandRunner({work:writeRoots[0],writeRoots,readRoots,denyRoots,
+ const runner=commandRunner({isolation:codexIsolation,work:writeRoots[0],writeRoots,readRoots,denyRoots,
   logDir:path.join(output,name),deadline:()=>Date.now()+30000,
   signal:new AbortController().signal,onStop:v=>{stopped=v;}});
  const result=await runner({argv:[process.execPath,'--input-type=module','-e',source],cwd,timeoutMs:30000});

@@ -4,7 +4,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {StringDecoder} from 'node:string_decoder';
 import type {Writable} from 'node:stream';
-import {codexIsolation,type CommandIsolation} from './isolation.js';
+import {currentUser,codexIsolation,type CommandIsolation} from './isolation.js';
 import {pythonPath,spawnSupervised} from './process-scope.js';
 import {monitorOwned} from './process.js';
 export type CommandInput={argv:string[];cwd:string;timeoutMs:number;network?:import('./isolation.js').IsolationInput['network'];env?:Record<string,string>;maxOutputBytes?:number;artifactOutput?:boolean;maxArtifactBytes?:number};
@@ -29,10 +29,11 @@ export function startCommand(input:RunnerContext,request:CommandInput,transport?
  const browserCache=browserCacheRoot();
  const env:NodeJS.ProcessEnv={...input.taskEnvironment,PLAYWRIGHT_BROWSERS_PATH:browserCache,PATH:process.env.PATH,HOME:input.work,TMPDIR:input.work,LANG:'en_US.UTF-8'};
  for(const [key,value] of Object.entries(request.env??{})){if(!['PORT','HOST','DATA_DIR'].includes(key))throw Error('Unauthorized command environment name: '+key);env[key]=value;}
- const launch=(input.isolation??codexIsolation).launch({cwd,work:input.work,argv,network:request.network,readRoots:[...input.readRoots??[],browserCache],writeRoots:input.writeRoots,denyRoots:input.denyRoots});
+ const isolation=input.isolation??currentUser;
+ const launch=isolation.launch({cwd,work:input.work,argv,network:request.network,readRoots:[...input.readRoots??[],browserCache],writeRoots:input.writeRoots,denyRoots:input.denyRoots});
  const sandboxArgv=launch.argv;
  const logDir=input.logDir?path.join(input.logDir,randomUUID()):undefined;if(logDir)mkdirSync(logDir,{recursive:true});const stdoutFile=logDir&&!transport?path.join(logDir,'stdout.log'):undefined,stderrFile=logDir?path.join(logDir,'stderr.log'):undefined;
- const usePipes=process.platform==='linux' && !transport && (input.isolation??codexIsolation)===codexIsolation;
+ const usePipes=process.platform==='linux' && !transport && isolation===codexIsolation;
  const child=spawnSupervised(usePipes?pythonPath:launch.executable,usePipes?['-I','-S','-c',relayOutput,launch.executable,...sandboxArgv]:sandboxArgv,{cwd,env,shell:false,detached:true,stdio:[transport?'pipe':'ignore','pipe','pipe']});const owned=monitorOwned(child);input.onStop(false);
  let stdout='',stderr='',timedOut=false,captureError:unknown,outputBytes=0;const limit=request.maxOutputBytes??1024*1024;const outDecoder=new StringDecoder('utf8'),errDecoder=new StringDecoder('utf8');
  const streams=[stdoutFile?createWriteStream(stdoutFile,{flags:'wx'}):undefined,stderrFile?createWriteStream(stderrFile,{flags:'wx'}):undefined];
@@ -43,7 +44,7 @@ export function startCommand(input:RunnerContext,request:CommandInput,transport?
  const stop=()=>{void owned.stop().catch(()=>input.onStop(false));};input.signal.addEventListener('abort',stop,{once:true});
  const startedAt=Date.now(),timer=setTimeout(()=>{timedOut=true;stop();},Math.max(1,Math.min(timeoutMs,input.deadline()-Date.now())));
  let finishPromise:Promise<any>|undefined;
- async function finish(){return finishPromise??=(async()=>{try{const e=await owned.stop();input.onStop(e.confirmed);stdout+=outDecoder.end();stderr+=errDecoder.end();await Promise.all(streams.map(stream=>stream?new Promise<void>(resolve=>{if(stream.writableFinished||stream.destroyed)resolve();else{stream.once('finish',resolve);stream.once('error',()=>resolve());}}):Promise.resolve()));if(captureError)throw captureError;if(!e.confirmed)throw Error('STOP_UNCONFIRMED');return {argv,cwd,sandboxArgv,pid:child.pid,startedAt,endedAt:Date.now(),stdout,stderr,stdoutFile,stderrFile,outputBytes,...e,timedOut};}finally{clearTimeout(timer);input.signal.removeEventListener('abort',stop);}})();}
+ async function finish(){return finishPromise??=(async()=>{try{const e=await owned.stop();input.onStop(e.confirmed);stdout+=outDecoder.end();stderr+=errDecoder.end();await Promise.all(streams.map(stream=>stream?new Promise<void>(resolve=>{if(stream.writableFinished||stream.destroyed)resolve();else{stream.once('finish',resolve);stream.once('error',()=>resolve());}}):Promise.resolve()));if(captureError)throw captureError;if(!e.confirmed)throw Error('STOP_UNCONFIRMED');return {commandAccess:isolation.id,argv,cwd,sandboxArgv,pid:child.pid,startedAt,endedAt:Date.now(),stdout,stderr,stdoutFile,stderrFile,outputBytes,...e,timedOut};}finally{clearTimeout(timer);input.signal.removeEventListener('abort',stop);}})();}
  return {pid:child.pid,owned,get stdout(){return stdout;},get stderr(){return stderr;},finish};
 }
 export function commandRunner(input:RunnerContext){return async function run(request:CommandInput){const process=startCommand(input,request);await process.owned.close;return process.finish();};}

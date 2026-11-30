@@ -8,11 +8,9 @@ import {canonicalRuntime as productRoot} from '../orchestration/supervisor-runti
 async function runNext(input:RunNextInput){return (await import('../orchestration/next.js')).runNext(input);}
 import {runSupervised,type SupervisedProgress} from '../orchestration/supervisor.js';
 import {doctor} from './doctor.js';
-import {spawnSync} from 'node:child_process';
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {runTask} from '../orchestration/run.js';
-import {codexPath} from '../backends/codex.js';
 import {verify,serve,validateDelivery} from '../verification/web.js';
 const args=process.argv.slice(2),command=args.shift();const data=path.resolve(option('data-dir',path.join(productRoot,'runtime-data')));
 function option(name:string,fallback:string){const i=args.indexOf('--'+name);return i<0?fallback:args[i+1]??fallback;}
@@ -55,8 +53,9 @@ if ((command==='run'||command==='resume') && import.meta.url?.endsWith('.js') &&
   const {checkBuild}=await import('../workspace/build-identity.js');
   await checkBuild(productRoot);
 }
+if(args.includes('--full-access')&&!(command==='run'&&args.includes('--in-place')))throw Error('--full-access is a compatibility flag for run --in-place. Tasks already run as the current user.');
 if(args.includes('--five-roles')&&!(command==='run'&&args.includes('--in-place')))throw Error('--five-roles requires run --in-place');
-if(command==='help'||command==='--help'||command==='-h'){console.log(JSON.stringify({commands:['version','doctor','run','resume','inspect','verify','preview'],diagnosticCommands:['observe','capture'],captureUsage:'capture --service-url URL --plan FILE --out NEW_DIR [--session-stdin]',observeUsage:'observe RUN_ID --observation-file FILE --data-dir DIR',execution:'CLI worker; no embedded management HTTP server',deliveryCommands:['replay'],replayUsage:'replay DELIVERY --list | --check ID --out DIR | --all --out DIR',inPlaceUsage:'run --in-place [--five-roles] --task FILE --repo GIT_ROOT [--write-dir RELATIVE_DIR] [--service-url LOOPBACK_URL]',usage:'run --task FILE --data-dir DIR [--role-policy FILE | --api-base-url URL --api-key-env NAME]; resume RUN_ID --data-dir DIR; inspect RUN_ID [--summary | --report FILE.html] --data-dir DIR; doctor --check-only [--executor codex|claude|opencode|codebuddy] [--data-dir DIR]'},null,2));}
+if(command==='help'||command==='--help'||command==='-h'){console.log(JSON.stringify({commands:['version','doctor','run','resume','inspect','verify','preview'],diagnosticCommands:['observe','capture'],captureUsage:'capture --service-url URL --plan FILE --out NEW_DIR [--session-stdin]',observeUsage:'observe RUN_ID --observation-file FILE --data-dir DIR',execution:'CLI worker; no embedded management HTTP server',deliveryCommands:['replay'],replayUsage:'replay DELIVERY --list | --check ID --out DIR | --all --out DIR',inPlaceUsage:'run --in-place [--five-roles] [--executor NAME] --task FILE --repo GIT_ROOT [--write-dir RELATIVE_DIR] [--service-url LOOPBACK_URL]',usage:'run --task FILE --data-dir DIR [--role-policy FILE | --api-base-url URL --api-key-env NAME]; resume RUN_ID --data-dir DIR; inspect RUN_ID [--summary | --report FILE.html] --data-dir DIR; doctor --check-only [--executor codex|claude|opencode|codebuddy] [--data-dir DIR]'},null,2));}
 else if(command==='capture'){
   const service=option('service-url',''),plan=option('plan',''),out=option('out','');
   if(!service||!plan||!out)throw Error('capture requires --service-url, --plan and --out');
@@ -94,7 +93,7 @@ else if(command==='doctor' && args.includes('--check-only')){
   console.log(JSON.stringify(report,null,2));
   process.exitCode = report.status === 'PASS' ? 0 : 3;
 }
-else if(command==='doctor'){if(args.includes('--executor')&&option('executor','codex')!=='codex')throw Error('doctor currently probes Codex isolation only; use tests/native/p1-native-smoke.ts for both backends');const r=await doctor(Number(option('max-seconds','300')));console.log(JSON.stringify(r,null,2));process.exitCode=r.status==='PASS'?0:r.status==='CANCELLED'?130:3;}
+else if(command==='doctor'){if(args.includes('--executor')&&option('executor','codex')!=='codex')throw Error('doctor currently probes the Codex executor only; use tests/native/p1-native-smoke.ts for both backends');const r=await doctor(Number(option('max-seconds','300')));console.log(JSON.stringify(r,null,2));process.exitCode=r.status==='PASS'?0:r.status==='CANCELLED'?130:3;}
 else if(command==='run'&&args.includes('--in-place')){
   const {runInPlace}=await import('../orchestration/in-place.js');
   const result=await runInPlace(args,data,productRoot);

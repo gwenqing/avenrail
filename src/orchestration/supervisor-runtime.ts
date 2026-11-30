@@ -56,7 +56,7 @@ export async function archivedVerificationRuntime(state:any,verificationId:strin
         throw Error('Historical verification has no bound required failure on the current candidate');
     const suffix='-'+environmentDigest+(model?'-'+digest(model):'');
     const version=state.productVersions?.find(({id}: {id:string})=>/^[a-f0-9]{64}$/.test(id)&&
-        planEnvironment(id,'codex-native-v1',backend)+suffix===record.environment);
+        ['current-user','codex-native-v1'].some(access=>planEnvironment(id,access,backend)+suffix===record.environment));
     if(!version)throw Error('No archived CLI matches the recorded verification environment');
     const runtime=path.join(state.root,'product-versions',version.id);
     await checkArchivedSource(runtime,version.id);

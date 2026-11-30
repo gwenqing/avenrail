@@ -77,10 +77,6 @@ async function scenario(name,workerDirectory){
  }};
  const commandRunner=input=>async request=>{
   input.onStop(false);
-  if(request.argv[2]?.includes('inside-canary')){
-   await fs.writeFile(path.join(request.cwd,'inside-canary'),'OK');input.onStop(true);
-   return {exit:{code:0},stdout:'OUTSIDE_READ_AND_WRITE_DENIED',stderr:'',timedOut:false};
-  }
   if(name==='staged-delivery-bad-patch'&&request.argv[0]==='git'&&request.argv[1]==='apply'){
    await fs.writeFile(request.argv.at(-1),'invalid patch content');
   }

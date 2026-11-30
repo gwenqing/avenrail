@@ -31,8 +31,5 @@ touch "$HOME/.profile"
 pathline='export PATH="$HOME/.local/bin:$PATH"'
 if ! grep -Fqx "$pathline" "$HOME/.profile"; then printf '\n%s\n' "$pathline" >> "$HOME/.profile"; fi
 npm install --global --prefix "$HOME/.local" @openai/codex@0.163.0
-node scripts/setup-linux-apparmor.mjs
 npm run check:platform
-printf '\nChecking actual filesystem isolation (no model calls).\n'
-node --import tsx tests/native/isolation-native-smoke.ts "$HOME/avenrail-checks/setup-isolation-$(date +%s)"
 printf '\nSetup complete. Reopen the Ubuntu terminal, then run: codex login; npm test\n'

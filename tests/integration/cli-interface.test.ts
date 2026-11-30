@@ -114,7 +114,8 @@ test('resume retries initialization from a fresh copy and preserves the partial 
   const resumed=JSON.parse(await fs.readFile(resumedSummary.evidence.run,'utf8'));
   assert.equal(resumed.id, failed.id);
   assert.equal(resumed.initializing, false);
-  assert.match(resumed.error, /native sandbox canary failed/);
+  assert.equal(resumed.accessEvidence.method,'current-user');
+  assert.match(resumed.error, /controller BLOCKED \[TOOL_CONFIGURATION\]/);
   assert.deepEqual(await fs.readdir(path.join(resumed.work, 'project')), ['README.md']);
   const archive = (await fs.readdir(resumed.root)).find(name => name.startsWith('initialization-retry-'));
   assert.ok(archive);

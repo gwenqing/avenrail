@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "maxCalls": 40,
+  "maxSwitches": 4,
+  "independentReview": false,
+  "independentRepairReview": false,
+  "allow": {
+    "codex": [
+      "source",
+      "task-evidence",
+      "runtime-diagnostics"
+    ],
+    "claude": [
+      "source",
+      "task-evidence",
+      "runtime-diagnostics"
+    ],
+    "opencode": [
+      "source",
+      "task-evidence"
+    ],
+    "codebuddy": [
+      "source",
+      "task-evidence",
+      "runtime-diagnostics"
+    ]
+  },
+  "connections": {
+    "ds": {
+      "provider": "deepseek",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "apiKeyEnv": "DEEPSEEK_API_KEY"
+    },
+    "dsclaude": {
+      "provider": "deepseek",
+      "baseUrl": "https://api.deepseek.com/anthropic",
+      "apiKeyEnv": "DEEPSEEK_API_KEY"
+    },
+    "dsresp": {
+      "provider": "deepseek",
+      "baseUrl": "https://api.deepseek.com",
+      "apiKeyEnv": "DEEPSEEK_API_KEY"
+    }
+  },
+  "roles": {
+    "controller": [
+      {
+        "backend": "opencode",
+        "model": "deepseek-flash",
+        "connection": "ds"
+      }
+    ],
+    "executor": [
+      {
+        "backend": "codex",
+        "model": "deepseek-flash",
+        "connection": "dsresp"
+      },
+      {
+        "backend": "codebuddy",
+        "model": "deepseek-flash",
+        "connection": "ds"
+      }
+    ],
+    "verifier": [
+      {
+        "backend": "claude",
+        "model": "deepseek-flash",
+        "connection": "dsclaude"
+      }
+    ],
+    "reviewer": [
+      {
+        "backend": "codebuddy",
+        "model": "deepseek-flash",
+        "connection": "ds"
+      },
+      {
+        "backend": "claude",
+        "model": "deepseek-flash",
+        "connection": "dsclaude"
+      }
+    ],
+    "supervisor": [
+      {
+        "backend": "opencode",
+        "model": "deepseek-flash",
+        "connection": "ds"
+      },
+      {
+        "backend": "codex",
+        "model": "deepseek-flash",
+        "connection": "dsresp"
+      }
+    ],
+    "supervisor-review": [
+      {
+        "backend": "claude",
+        "model": "deepseek-flash",
+        "connection": "dsclaude"
+      }
+    ]
+  }
+}

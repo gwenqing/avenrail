@@ -24,7 +24,7 @@ if(Object.values(roleSeconds).some(value=>!Number.isFinite(value)||value<=0))thr
 const output=path.resolve(option('output',path.join(productRoot,'runtime-data','native-smoke-'+new Date().toISOString().replace(/[:.]/g,'-'))));
 await fs.mkdir(path.dirname(output),{recursive:true});
 await fs.mkdir(output,{recursive:false});
-const report:any={startedAt:Date.now(),kind:'EXPLICIT_NATIVE_SMOKE',scope:'Selected new-library/existing-repository cases; independent commands use native isolation. Not a broad success-rate benchmark.',parameters:{maxSeconds:seconds,roleSeconds,cases},runs:[],cost:'UNKNOWN'};
+const report:any={startedAt:Date.now(),kind:'EXPLICIT_NATIVE_SMOKE',scope:'Selected new-library/existing-repository cases; independent commands run with current-user permissions. Not a broad success-rate benchmark.',parameters:{maxSeconds:seconds,roleSeconds,cases},runs:[],cost:'UNKNOWN'};
 for(const executor of engines){
  for(const kind of cases){
   const taskRoot=path.join(output,executor+'-'+kind);await fs.mkdir(taskRoot);

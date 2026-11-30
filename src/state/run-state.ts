@@ -123,7 +123,7 @@ export type ActionState = RunState & {
     productVersions?:{id:string;at:number;revision:number}[]; planEnvironment:string; planRecords:ReusablePlan[];
     installDependencies:boolean;
     inputManifest?:unknown; baselineObservations?:unknown[]; trustedVerificationEvidence?:unknown[];
-    accessEvidence?:{outsideReadDenied:boolean;outsideWriteDenied:boolean;[key:string]:unknown}; patch?:unknown; originalObservation?:unknown; dependencyPreparation?:unknown;
+    accessEvidence?:{outsideReadDenied?:boolean;outsideWriteDenied?:boolean;[key:string]:unknown}; patch?:unknown; originalObservation?:unknown; dependencyPreparation?:unknown;
     error?:string;
 };
 

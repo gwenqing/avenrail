@@ -22,7 +22,7 @@ export async function withService<T>(context:RunnerContext,project:string,spec:S
  context.signal.throwIfAborted();
  const remainingMs=context.deadline()-Date.now();
  if(remainingMs<=0)throw Error('Verification deadline reached before service startup');
- const servicePort=await reservePort(),tunnel=process.platform==='linux'?await serviceTunnel():undefined;
+ const servicePort=await reservePort(),tunnel=process.platform==='linux'&&context.isolation?.id==='codex-native-v1'?await serviceTunnel():undefined;
  const port=tunnel?.port??servicePort,base='http://127.0.0.1:'+port;
  const worker=fileURLToPath(new URL('../../src/runtime/service-bridge-worker.mjs',import.meta.url));
  const argv=spec.argv.map(a=>a.replaceAll('{PORT}',String(servicePort)));

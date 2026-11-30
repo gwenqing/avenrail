@@ -14,6 +14,7 @@ export async function promptAcp(endpoint:AgentApp|Stream,input:Turn,receipt:Turn
     const chunks:string[]=[];
     let updateError:Error|undefined;
     let outputBytes=0;
+    let messageId:string|undefined;
     let prompting=false;
     const app=client({name:'avenrail'})
         .onRequest('session/request_permission',()=>{
@@ -25,7 +26,15 @@ export async function promptAcp(endpoint:AgentApp|Stream,input:Turn,receipt:Turn
             if(!prompting||params.sessionId!==receipt.sessionId){
                 updateError=Error('Unexpected ACP session update');return;
             }
+            if(params.update.sessionUpdate==='tool_call'){
+                // Text preceding a tool invocation is progress, not the final reply.
+                chunks.length=0;
+                messageId=undefined;
+            }
             if(params.update.sessionUpdate==='agent_message_chunk'){
+                const nextId=params.update.messageId;
+                if(nextId && messageId && nextId!==messageId)chunks.length=0;
+                if(nextId)messageId=nextId;
                 const content=params.update.content;
                 if(content.type!=='text'){updateError=Error('Role requires text output');return;}
                 outputBytes+=Buffer.byteLength(content.text);

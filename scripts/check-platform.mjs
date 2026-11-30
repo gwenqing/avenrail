@@ -20,14 +20,6 @@ if(['linux','darwin'].includes(process.platform)){
  let identity;try{identity=JSON.parse(r.stdout);}catch{}
  check('kernel-process-identity',r.status===0&&identity?.pid===process.pid&&Boolean(identity.boot&&identity.unique),identity??(r.stderr||String(r.error)).slice(-1000));
 }
-try{
- const {resolveHostExecutable}=await import('../lib/runtime/executables.js');
- const executable=resolveHostExecutable('codex',process.env.AVENRAIL_CODEX_PATH);
- const version=run(executable,['--version']),help=run(executable,['sandbox','--help']);
- const isLinuxTool=!(process.platform==='linux'&&/^\/mnt\/[a-z](?:\/|$)/i.test(executable));
- check('codex',version.status===0&&isLinuxTool,{executable,version:version.stdout?.trim(),error:version.error?String(version.error):undefined});
- check('codex-isolation-interface',help.status===0&&help.stdout.includes('--permission-profile')&&help.stdout.includes('--include-managed-config'),'Requires explicit permission profiles; no unsandboxed fallback');
-}catch(e){check('built-runtime',false,String(e)+'; run npm ci && npm run build first');}
 const status=checks.every(c=>c.status==='PASS')?'PASS':'FAIL';
-console.log(JSON.stringify({status,scope:'RUNTIME_PREREQUISITES_ONLY',checks,limitations:['Does not call a model or prove authentication, sandbox behavior, browser availability or task completion.']},null,2));
+console.log(JSON.stringify({status,scope:'RUNTIME_PREREQUISITES_ONLY',commandAccess:'current-user',checks,limitations:['Does not call a model or prove authentication, browser availability or task completion.']},null,2));
 process.exitCode=status==='PASS'?0:3;

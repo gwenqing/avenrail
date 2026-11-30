@@ -9,7 +9,11 @@ export interface CommandIsolation {
   id:string;
   launch(input:IsolationInput):{executable:string;argv:string[]};
 }
-/** Current trusted implementation. Alternative agent protocols do not change the isolation implementation. */
+export const currentUser:CommandIsolation = {
+  id:'current-user',
+  launch({argv}){return {executable:argv[0],argv:argv.slice(1)};}
+};
+// Retained for explicit isolation clients.
 export const codexIsolation:CommandIsolation = {
   id:'codex-native-v1',
   launch(input) {
