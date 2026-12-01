@@ -13,6 +13,8 @@
 
 </div>
 
+**版权与许可**　Avenrail 原创代码采用专有许可。任何部署（包括内部、测试和生产部署）及任何商业用途，均须事先取得相应权利人的书面授权。源自 Moby 的 seccomp 配置适用 Apache 2.0。[专有许可全文](LICENSE) · [Moby 配置许可证](runtime/moby-profiles.LICENSE)
+
 ## 一次交付里有什么？
 
 “创建 `routing.txt`，内容恰好为 `ROUTED` 加一个换行符。” 这是一次真实 Docker 任务的需求。打开它的交付目录，可以逐项核对：

@@ -1,0 +1,27 @@
+Avenrail 专有许可 / Avenrail Proprietary License
+
+Avenrail 原创代码的著作权归各自的著作权人所有。保留所有权利。
+
+任何部署（包括内部、测试和生产部署）均须事先取得相应权利人的书面授权。
+任何商业用途亦须事先取得相应权利人的书面授权，即使该用途不涉及部署。
+授权范围以书面授权载明的条件为准。公众可按 GitHub 服务条款在 GitHub 上查看和
+派生（fork）本仓库。适用法律赋予使用者的权利不受本声明限制。
+
+第三方材料适用各自的许可证。源自 Moby 的 seccomp 配置
+（runtime/docker-seccomp.json）适用 Apache License, Version 2.0，
+许可全文见 runtime/moby-profiles.LICENSE。上述专有条款仅适用于 Avenrail 原创代码。
+
+Copyright in original Avenrail code belongs to its respective copyright holders.
+All rights reserved.
+
+Any deployment (including internal, test, and production deployments) requires
+prior written authorization from the applicable rights holder. Any commercial
+use also requires prior written authorization from the applicable rights holder,
+even if that use involves no deployment. Each authorization is limited to its
+written terms. The public may view and fork this repository on GitHub under
+GitHub's Terms of Service. This notice preserves users' rights under applicable law.
+
+Third-party materials are subject to their respective licenses. The Moby-derived
+seccomp configuration (runtime/docker-seccomp.json) is licensed under the Apache
+License, Version 2.0. See runtime/moby-profiles.LICENSE for its full text.
+The proprietary terms above apply only to original Avenrail code.

@@ -13,6 +13,8 @@ The delivery includes the source, the checks that ran against it, and a report y
 
 </div>
 
+**Copyright and licensing.** Original Avenrail code is proprietary. Any deployment (including internal, test, and production deployments) and any commercial use require prior written authorization from the applicable rights holder. The Moby-derived seccomp configuration is licensed under Apache 2.0. [Full proprietary terms](LICENSE) · [Moby configuration license](runtime/moby-profiles.LICENSE)
+
 ## What does a delivery look like?
 
 One Docker run had a seven-byte acceptance criterion: create `routing.txt` containing exactly `ROUTED` followed by a newline. Here are the files a reviewer can use to check the result:
