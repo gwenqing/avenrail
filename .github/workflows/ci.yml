@@ -17,3 +17,19 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm start -- version
+
+  web-mock:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-ui-mock
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web-ui-mock/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
